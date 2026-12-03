@@ -10,7 +10,7 @@
     "dev": "npm run build && node dist/src/index.js",
     "start": "node dist/src/index.js",
     "typecheck": "tsc --noEmit && tsc -p web --noEmit",
-    "lint": "eslint ."
+    "lint": "oxlint ."
   },
   "dependencies": {
     "@types/opentype.js": "^1.3.10",

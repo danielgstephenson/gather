@@ -1,0 +1,96 @@
+@font-face {
+  font-family: 'Lekton-Bold';
+  src: url('/Lekton-Bold.ttf');
+  font-weight: bold;
+  font-display: block;
+}
+body {
+  background-color: hsl(0, 0%, 0%);
+  margin: 0;
+  overflow: hidden;
+}
+#app {
+  position: absolute;
+  display: flex;
+  height: 100vh;
+  width: 100vw;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: center;
+}
+#arena {
+  position: relative;
+  width: 100vw;
+  height: 100vmin;
+  aspect-ratio: 1 / 1;
+  background-color: hsla(0 0% 0% / 0);
+}
+@media (orientation: landscape) {
+  #joystick {
+    display: none;
+  }
+}
+@media (orientation: portrait) {
+  #app {
+    flex-direction: column;
+  }
+  #joystick {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: none;
+  }
+}
+#joystickBase {
+  position: relative;
+  width: calc(0.3 * (100vh - 100vmin));
+  height: calc(0.3 * (100vh - 100vmin));
+  border-radius: 50%;
+  background: hsl(0 0% 15%);
+}
+#joystickKnob {
+  position: absolute;
+  inset: 25%;
+  border-radius: 50%;
+  background: hsl(0 0% 50%);
+  pointer-events: none;
+}
+.corner {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  align-items: center;
+  position: absolute;
+  width: 13vmin;
+  height: 13vmin;
+}
+.cornerLabel {
+  font-family: 'Lekton-Bold';
+  font-size: 10vmin;
+  text-align: center;
+  user-select: none;
+}
+#cornerTopLeft {
+  top: 0;
+  left: 0;
+}
+#cornerTopRight {
+  top: 0;
+  right: 0;
+}
+#cornerBottomLeft {
+  bottom: 0;
+  left: 0;
+}
+#cornerBottomRight {
+  bottom: 0;
+  right: 0;
+}
+#ring {
+  position: absolute;
+  width: 98vmin;
+  height: 98vmin;
+  border: 1vmin solid;
+  border-radius: 50%;
+}
