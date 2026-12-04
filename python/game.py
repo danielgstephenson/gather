@@ -87,4 +87,8 @@ def main():
         next_tick = max(next_tick + time_step, now - 0.25)
         time.sleep(max(0.0, next_tick - now))
 
-if __name__ == "__main__": main()
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

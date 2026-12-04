@@ -7,6 +7,7 @@ import { once } from 'node:events'
 import { join } from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
 import { Server, type Socket, type DefaultEventsMap } from 'socket.io'
+import { Simulation } from './simulation.js'
 
 export type IOServer = Server<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap, object>
 export type IOSocket = Socket<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap, object>
@@ -15,6 +16,7 @@ export class Messenger {
   token = `${Math.random()}`
   app: Express
   io: IOServer
+  sim: Simulation
 
   constructor() {
     this.app = express()
@@ -28,17 +30,20 @@ export class Messenger {
       res.sendFile(join(publicDir, 'index.html'))
     })
     this.app.use(express.static(publicDir, { index: false }))
+    this.sim = new Simulation()
+    this.sim.onInit = orbs => this.io.emit('init', orbs)
+    this.sim.onState = position => this.io.volatile.emit('state', position)
     this.setupIo()
     const secure = this.io.httpServer instanceof HttpsServer
     const hasEnvPort = process.env.PORT != null
     const port = hasEnvPort ? Number(process.env.PORT) : secure ? 443 : 3000
     void this.listen(port)
-    setInterval(() => this.update(), 100)
+    setInterval(() => this.update(), 20)
   }
 
   setupIo(): void {
     this.io.on('connection', socket => {
-      //
+      if (this.sim.orbs != null) socket.emit('init', this.sim.orbs)
     })
   }
 
