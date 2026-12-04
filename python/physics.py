@@ -5,6 +5,8 @@ import torch.nn.functional as F
 from torch import Tensor
 from math import cos, pi, sin
 import os
+import json
+from pathlib import Path
 
 default_device = 'cuda' if torch.cuda.is_available() else 'cpu'
 device = torch.device(os.environ.get('GATHER_DEVICE', default_device))
@@ -14,19 +16,20 @@ physics_dtype = torch.float32
 torch.set_default_device(device)
 torch.set_printoptions(sci_mode=False, precision=4)
 
-time_step = 0.02
-world_radius = 200
-agent_radius = 15
-blade_radius = 10
-star_radius = 15
-agent_drag = 2.0
-blade_drag = 0.4
-spring_power = 4
-move_power = 150
-max_speed = 200
-rock_count = 3
-agent_count = 3
-star_count = 3
+params = json.loads((Path(__file__).parent.parent / 'shared' / 'params.json').read_text())
+time_step: float = params['time_step']
+world_radius: float = params['world_radius']
+agent_radius: float = params['agent_radius']
+blade_radius: float = params['blade_radius']
+star_radius: float = params['star_radius']
+agent_drag: float = params['agent_drag']
+blade_drag: float = params['blade_drag']
+spring_power: float = params['spring_power']
+move_power: float = params['move_power']
+max_speed: float = params['max_speed']
+rock_count: int = params['rock_count']
+agent_count: int = params['agent_count']
+star_count: int = params['star_count']
 
 action_vector_list = [[0.0,0.0]]
 for i in range(8):

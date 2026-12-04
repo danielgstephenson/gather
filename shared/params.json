@@ -1,0 +1,15 @@
+{
+  "time_step": 0.02,
+  "world_radius": 200,
+  "agent_radius": 15,
+  "blade_radius": 10,
+  "star_radius": 15,
+  "agent_drag": 2.0,
+  "blade_drag": 0.4,
+  "spring_power": 4,
+  "move_power": 150,
+  "max_speed": 200,
+  "rock_count": 3,
+  "agent_count": 3,
+  "star_count": 3
+}
