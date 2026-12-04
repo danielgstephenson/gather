@@ -1,0 +1,90 @@
+import os
+os.environ.setdefault('GATHER_DEVICE', 'cpu')
+
+import json, queue, sys, threading, time
+import torch
+from torch import Tensor
+from physics import Blade, Simulation, step, time_step, action_tensor, move_power
+
+def log(*args):
+    print(*args, file=sys.stderr)
+
+def send(message: dict):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+inbox: queue.Queue = queue.Queue()
+
+def read_stdin():
+    for line in sys.stdin:
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            log("bad message:", line)
+            continue
+        if isinstance(message, dict):
+            inbox.put(message)
+        else:
+            log("bad message:", line)
+    inbox.put({"type": "quit"}) # stdin closed, so Node has gone away
+
+def describe(sim: Simulation) -> list[dict]:
+    orbs = []
+    for orb in sim.orbs:
+        entry = {
+            "type": type(orb).__name__.lower(),
+            "radius": round(sim.radius[0, orb.orb_index].item(), 2),
+        }
+        if isinstance(orb, Blade):
+            entry["owner"] = orb.agent.orb_index
+        orbs.append(entry)
+    return orbs
+
+def parse_actions(values, slot_of: dict[int, int]) -> dict[int, int] | None:
+    if not isinstance(values, dict):
+        return None
+    parsed = {}
+    for key, action in values.items():
+        if not key.isdigit() or int(key) not in slot_of:
+            return None
+        if type(action) is not int or not 0 <= action < len(action_tensor):
+            return None
+        parsed[slot_of[int(key)]] = action
+    return parsed
+
+def choose_bot_actions(sim: Simulation) -> Tensor:
+    return torch.zeros(len(sim.agents), dtype=torch.long) # placeholder: bots stand still
+
+def main():
+    torch.set_num_threads(1)
+    sim = Simulation(1)
+    agent_count = len(sim.agents)
+    slot_of = {agent.orb_index: slot for slot, agent in enumerate(sim.agents)}
+    player_actions = torch.zeros(agent_count, dtype=torch.long)
+    piloted = torch.zeros(agent_count, dtype=torch.bool)
+    threading.Thread(target=read_stdin, daemon=True).start()
+    send({"type": "init", "orbs": describe(sim)})
+    next_tick = time.perf_counter()
+    while True:
+        while not inbox.empty():
+            message = inbox.get()
+            kind = message.get("type")
+            if kind == "quit":
+                return
+            if kind == "actions":
+                parsed = parse_actions(message.get("actions"), slot_of)
+                if parsed is not None:
+                    piloted.zero_()
+                    for slot, action in parsed.items():
+                        piloted[slot] = True
+                        player_actions[slot] = action
+        actions = torch.where(piloted, player_actions, choose_bot_actions(sim))
+        sim.force[0, sim.agent_ids] = action_tensor[actions] * move_power
+        step(sim)
+        position = [[round(x, 2), round(y, 2)] for x, y in sim.position[0].tolist()]
+        send({"type": "state", "position": position})
+        now = time.perf_counter()
+        next_tick = max(next_tick + time_step, now - 0.25)
+        time.sleep(max(0.0, next_tick - now))
+
+if __name__ == "__main__": main()

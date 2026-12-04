@@ -2,10 +2,13 @@ from __future__ import annotations
 import sys
 import torch
 import torch.nn.functional as F
-from torch import Tensor, tensor
+from torch import Tensor
 from math import cos, pi, sin
+import os
 
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+default_device = 'cuda' if torch.cuda.is_available() else 'cpu'
+device = torch.device(os.environ.get('GATHER_DEVICE', default_device))
+
 print("device = " + str(device), file=sys.stderr)
 physics_dtype = torch.float32
 torch.set_default_device(device)
@@ -15,12 +18,15 @@ time_step = 0.02
 world_radius = 200
 agent_radius = 15
 blade_radius = 10
-star_radius = 20
+star_radius = 15
 agent_drag = 2.0
 blade_drag = 0.4
 spring_power = 4
 move_power = 150
 max_speed = 200
+rock_count = 3
+agent_count = 3
+star_count = 3
 
 action_vector_list = [[0.0,0.0]]
 for i in range(8):
@@ -32,78 +38,79 @@ actions = torch.tensor([i for i in range(9)])
 action_count = actions.shape[0]
 
 class Entity:
-    def __init__(self, world: World):
-        self.world = world
-        self.index = len(world.entities)
-        world.entities.append(self)
+    def __init__(self, sim: Simulation):
+        self.sim = sim
+        self.index = len(sim.entities)
+        sim.entities.append(self)
 
 class Orb(Entity):
-    def __init__(self, world: World, radius: int):
-        super().__init__(world)
-        self.orb_index = len(world.orbs)
-        self.world.orbs.append(self)
+    def __init__(self, sim: Simulation, radius: float | Tensor):
+        super().__init__(sim)
+        self.orb_index = len(sim.orbs)
+        self.sim.orbs.append(self)
         self.radius = radius
-        self.mass = 0.004 * self.radius ** 2
-        self.inv_mass = 1 / self.mass
+        self.mass: float | Tensor = 1
         self.drag = 0
     @property
     def position(self) -> Tensor: 
-        return self.world.position[:, self.orb_index]
+        return self.sim.position[:, self.orb_index]
     @position.setter
     def position(self, value: Tensor):
-        self.world.position[:, self.orb_index] = value
+        self.sim.position[:, self.orb_index] = value
     @property
     def velocity(self) -> Tensor:
-        return self.world.velocity[:, self.orb_index]
+        return self.sim.velocity[:, self.orb_index]
     @velocity.setter
     def velocity(self, value: Tensor):
-        self.world.velocity[:, self.orb_index] = value
+        self.sim.velocity[:, self.orb_index] = value
     @property
     def force(self) -> Tensor:
-        return self.world.force[:, self.orb_index]
+        return self.sim.force[:, self.orb_index]
     @force.setter
     def force(self, value: Tensor):
-        self.world.force[:, self.orb_index] = value
+        self.sim.force[:, self.orb_index] = value
     @property
-    def impulse(self) -> Tensor:
-        return self.world.impulse[:, self.orb_index]
-    @impulse.setter
-    def impulse(self, value: Tensor):
-        self.world.impulse[:, self.orb_index] = value
+    def kick(self) -> Tensor:
+        return self.sim.kick[:, self.orb_index]
+    @kick.setter
+    def kick(self, value: Tensor):
+        self.sim.kick[:, self.orb_index] = value
     @property
     def shift(self) -> Tensor:
-        return self.world.shift[:, self.orb_index]
+        return self.sim.shift[:, self.orb_index]
     @shift.setter
     def shift(self, value: Tensor):
-        self.world.shift[:, self.orb_index] = value
+        self.sim.shift[:, self.orb_index] = value
 
 
 class Rock(Orb):
-    def __init__(self, world: World, radius: int):
-        super().__init__(world, radius)
-        self.world.rocks.append(self)
+    def __init__(self, sim: Simulation):
+        radius = agent_radius * (2 + 2 * torch.rand(sim.count, dtype=physics_dtype))
+        super().__init__(sim, radius)
+        self.sim.rocks.append(self)
+        self.mass = 0.004 * self.radius ** 2
 
 class Star(Orb):
-    def __init__(self, world: World):
-        super().__init__(world, star_radius)
-        self.world.stars.append(self)
+    def __init__(self, sim: Simulation):
+        super().__init__(sim, star_radius)
+        self.sim.stars.append(self)
 
 class Agent(Orb):
-    def __init__(self, world: World):
-        super().__init__(world, agent_radius)
-        self.world.agents.append(self)
+    def __init__(self, sim: Simulation):
+        super().__init__(sim, agent_radius)
+        self.sim.agents.append(self)
         self.drag = agent_drag
-        self.action = torch.zeros(world.count,1).int()
-        self.blade = Blade(self.world, self)
+        self.action = torch.zeros(sim.count,1).int()
+        self.blade = Blade(self.sim, self)
 
 class Blade(Orb):
-    def __init__(self, world: World, agent: Agent):
-        super().__init__(world, blade_radius)
-        self.world.blades.append(self)
+    def __init__(self, sim: Simulation, agent: Agent):
+        super().__init__(sim, blade_radius)
+        self.sim.blades.append(self)
         self.agent = agent
         self.drag = blade_drag
 
-class World:
+class Simulation:
     def __init__(self, count: int):
         self.count = count
         self.device = device
@@ -114,23 +121,30 @@ class World:
         self.blades: list[Blade] = []
         self.rocks: list[Rock] = []
         self.stars: list[Star] = []
-
+        self.build()
     def build(self):
+        for _ in range(rock_count): Rock(self)
+        for _ in range(star_count): Star(self)
+        for _ in range(agent_count): Agent(self)
         n = len(self.orbs)
         shape = (self.count, n, 2)
-        self.position = torch.zeros(shape, dtype=physics_dtype)
-        self.velocity = torch.zeros(shape, dtype=physics_dtype)
+        self.position = get_random_vectors(self.count, n, scale = world_radius)
+        self.velocity = get_random_vectors(self.count, n, scale = 0.5 * max_speed)
         self.force = torch.zeros(shape, dtype=physics_dtype)
-        self.impulse = torch.zeros(shape, dtype=physics_dtype)
+        self.kick = torch.zeros(shape, dtype=physics_dtype)
         self.shift = torch.zeros(shape, dtype=physics_dtype)
-        self.radius = torch.tensor([o.radius for o in self.orbs], dtype=physics_dtype)
-        self.inv_mass = torch.tensor([o.inv_mass for o in self.orbs], dtype=physics_dtype)
+        self.radius = self.per_world([o.radius for o in self.orbs])
+        self.inv_mass = self.per_world([1 / o.mass for o in self.orbs])
         self.drag = torch.tensor([o.drag for o in self.orbs], dtype=physics_dtype)
         self.rock_ids = torch.tensor([w.orb_index for w in self.rocks],dtype=torch.long)
         self.agent_ids = torch.tensor([a.orb_index for a in self.agents],dtype=torch.long)
-        self.blade_ids = torch.tensor([b.orb_index for b in self.blades], dtype=torch.long)
         self.star_ids = torch.tensor([b.orb_index for b in self.stars], dtype=torch.long)
-        mass_factor = self.inv_mass[:, None] + self.inv_mass[None, :] # (n, n)
+        self.blade_ids = torch.tensor([b.orb_index for b in self.blades], dtype=torch.long)
+        self.owner_ids = torch.tensor([b.agent.orb_index for b in self.blades], dtype=torch.long)
+        self.position[:, self.blade_ids] = self.position[:, self.owner_ids]
+        self.velocity[:, self.blade_ids] = 0
+        self.velocity[:, self.agent_ids] = 0
+        mass_factor = self.inv_mass[:, :, None] + self.inv_mass[:, None, :] # (c, n, n)
         collides = ~torch.eye(n, dtype=torch.bool)
         set_collision(collides, self.agent_ids, self.blade_ids, False)
         set_collision(collides, self.star_ids, torch.arange(n), False)
@@ -139,22 +153,63 @@ class World:
         collides.fill_diagonal_(False)
         self.pair_scale = torch.where(collides, 1 / mass_factor, 0)
         self.measure()
-
     def measure(self):
         self.vector = self.position.unsqueeze(1) - self.position.unsqueeze(2) # (c, n, n, 2), from i to j
         self.distance = self.vector.norm(dim=-1) # (c, n, n)
         self.normal = self.vector / self.distance.clamp(min=1e-12).unsqueeze(-1) # (c, n, n, 2)
-        self.overlap = self.radius[:, None] + self.radius[None, :] - self.distance
-
-def collide(world: World):
-    relative_velocity = world.velocity.unsqueeze(2) - world.velocity.unsqueeze(1)
-    impact_speed = (relative_velocity * world.normal).sum(-1).clamp(min=0)
-    scale = torch.where(world.overlap > 0, world.pair_scale, 0) # (c, n, n)
-    impulse = (impact_speed * scale).unsqueeze(-1) * world.normal # on j, from i
-    shift = (world.overlap * scale).unsqueeze(-1) * world.normal
-    world.impulse += impulse.sum(dim=1)
-    world.shift += world.inv_mass[None, :, None] * shift.sum(dim=1)
+        self.overlap = self.radius[:, :, None] + self.radius[:, None, :] - self.distance
+    def per_world(self, values: list) -> Tensor:
+        columns = [torch.as_tensor(v, dtype=physics_dtype, device=device).expand(self.count) for v in values]
+        return torch.stack(columns, dim=1) # (c, n)
 
 def set_collision(collides: Tensor, ids_a: Tensor, ids_b: Tensor, value: bool):
     collides[ids_a[:, None], ids_b[None, :]] = value
     collides[ids_b[:, None], ids_a[None, :]] = value
+
+def collide_boundary(sim: Simulation):
+    distance = sim.position.norm(dim=-1, keepdim=True) # (c, n, 1)
+    normal = sim.position / distance.clamp(min=1e-12) # outward
+    overlap = distance + sim.radius[:, :, None] - world_radius # (c, n, 1)
+    outward_speed = (sim.velocity * normal).sum(-1, keepdim=True).clamp(min=0)
+    hit = overlap > 0
+    sim.kick -= torch.where(hit, outward_speed * normal, 0)
+    sim.shift -= torch.where(hit, overlap * normal, 0)
+
+def collide(sim: Simulation):
+    collide_boundary(sim)
+    relative_velocity = sim.velocity.unsqueeze(2) - sim.velocity.unsqueeze(1)
+    impact_speed = (relative_velocity * sim.normal).sum(-1).clamp(min=0)
+    scale = torch.where(sim.overlap > 0, sim.pair_scale, 0) # (c, n, n)
+    impulse = (impact_speed * scale).unsqueeze(-1) * sim.normal # on j, from i
+    shift = (sim.overlap * scale).unsqueeze(-1) * sim.normal
+    sim.kick += sim.inv_mass[:, :, None] * impulse.sum(dim=1)
+    sim.shift += sim.inv_mass[:, :, None] * shift.sum(dim=1)
+
+def step(sim: Simulation):
+    sim.measure()
+    collide(sim)
+    integrate(sim)
+    sim.force.zero_()
+    sim.kick.zero_()
+    sim.shift.zero_()
+    sim.time += time_step
+
+def integrate(sim: Simulation):
+    dt = time_step
+    inv_mass = sim.inv_mass[:, :, None]
+    drag = sim.drag[None, :, None] 
+    sim.velocity += sim.kick + sim.force*inv_mass*dt
+    sim.velocity *= (1 - drag * dt)
+    speed = sim.velocity.norm(dim=-1, keepdim=True)
+    sim.velocity *= (max_speed / speed.clamp(min=max_speed))
+    sim.position += sim.shift + sim.velocity*dt
+
+def get_random_directions(*size: int)->Tensor:
+    normals = torch.randn(*size, 2, dtype=physics_dtype)
+    unit = F.normalize(normals, dim=-1)
+    return unit
+
+def get_random_vectors(*size: int, scale: float) ->Tensor:
+    directions = get_random_directions(*size)
+    scales = scale*torch.sqrt(torch.rand(*size, dtype=physics_dtype)).unsqueeze(-1)
+    return scales*directions
