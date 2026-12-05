@@ -8,7 +8,7 @@
   "blade_drag": 0.4,
   "spring_power": 4,
   "move_power": 150,
-  "max_speed": 200,
+  "max_speed": 100,
   "rock_count": 3,
   "agent_count": 3,
   "star_count": 3

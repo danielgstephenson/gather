@@ -8,4 +8,5 @@ await esbuild.build({
   target: 'es2023',
   outfile: 'public/index.js',
   sourcemap: true,
+  minify: true,
 })

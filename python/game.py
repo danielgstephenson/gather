@@ -4,7 +4,7 @@ os.environ.setdefault('GATHER_DEVICE', 'cpu')
 import json, queue, sys, threading, time
 import torch
 from torch import Tensor
-from physics import Blade, Simulation, step, time_step, action_tensor, move_power
+from simulation import Blade, Simulation, step, time_step, action_tensor, move_power
 
 def log(*args):
     print(*args, file=sys.stderr)
@@ -81,8 +81,8 @@ def main():
         actions = torch.where(piloted, player_actions, choose_bot_actions(sim))
         sim.force[0, sim.agent_ids] = action_tensor[actions] * move_power
         step(sim)
-        position = [[round(x, 2), round(y, 2)] for x, y in sim.position[0].tolist()]
-        send({"type": "state", "position": position})
+        positions = [[round(x, 2), round(y, 2)] for x, y in sim.position[0].tolist()]
+        send({"type": "state", "positions": positions})
         now = time.perf_counter()
         next_tick = max(next_tick + time_step, now - 0.25)
         time.sleep(max(0.0, next_tick - now))
@@ -90,5 +90,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, BrokenPipeError):
         pass

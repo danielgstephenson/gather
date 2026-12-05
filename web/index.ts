@@ -1,11 +1,28 @@
-// import { Client } from './client.js'
-import * as opentype from 'opentype.js'
+import { Application, Assets } from 'pixi.js'
+import { hudColor, rockColor } from '../shared/params.js'
+import { initCircleTexture } from './texture/circleTexture.js'
+import { Client } from './client.js'
+import { initStarTexture } from './texture/starTexture.js'
 
-const response = await fetch('/Lekton-Bold.ttf')
-const buffer = await response.arrayBuffer()
-const font = opentype.parse(buffer)
+await Assets.load({ src: '/Lekton-Bold.ttf', data: { family: 'Lekton-Bold', weights: ['bold'] } })
 
-const match = /^\/game\/([^/]+)/.exec(location.pathname)
-const gameId = match?.[1] ?? ''
+const theaterDiv = document.getElementById('theater') as HTMLDivElement
+const app = new Application()
+await app.init({
+  width: 1000,
+  height: 1000,
+  backgroundAlpha: 1,
+  backgroundColor: rockColor,
+  resizeTo: theaterDiv,
+  antialias: true,
+})
+theaterDiv.appendChild(app.canvas)
+initCircleTexture(app.renderer)
+initStarTexture(app.renderer)
 
-// void new Client(font, gameId)
+const cornerLabels = document.querySelectorAll<HTMLDivElement>('.cornerLabel')
+cornerLabels.forEach(cornerLabel => {
+  cornerLabel.style.color = hudColor
+})
+
+void new Client(app)

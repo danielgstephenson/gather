@@ -147,12 +147,12 @@ class Simulation:
         self.position[:, self.blade_ids] = self.position[:, self.owner_ids]
         self.velocity[:, self.blade_ids] = 0
         self.velocity[:, self.agent_ids] = 0
+        self.velocity[:, self.star_ids] = 0
         mass_factor = self.inv_mass[:, :, None] + self.inv_mass[:, None, :] # (c, n, n)
         collides = ~torch.eye(n, dtype=torch.bool)
         set_collision(collides, self.agent_ids, self.blade_ids, False)
         set_collision(collides, self.star_ids, torch.arange(n), False)
         set_collision(collides, self.star_ids, self.star_ids, True)
-        set_collision(collides, self.star_ids, self.rock_ids, True)
         collides.fill_diagonal_(False)
         self.pair_scale = torch.where(collides, 1 / mass_factor, 0)
         self.measure()
@@ -175,7 +175,7 @@ def collide_boundary(sim: Simulation):
     overlap = distance + sim.radius[:, :, None] - world_radius # (c, n, 1)
     outward_speed = (sim.velocity * normal).sum(-1, keepdim=True).clamp(min=0)
     hit = overlap > 0
-    sim.kick -= torch.where(hit, outward_speed * normal, 0)
+    sim.kick -= torch.where(hit, 2 * outward_speed * normal, 0)
     sim.shift -= torch.where(hit, overlap * normal, 0)
 
 def collide(sim: Simulation):
@@ -183,7 +183,7 @@ def collide(sim: Simulation):
     relative_velocity = sim.velocity.unsqueeze(2) - sim.velocity.unsqueeze(1)
     impact_speed = (relative_velocity * sim.normal).sum(-1).clamp(min=0)
     scale = torch.where(sim.overlap > 0, sim.pair_scale, 0) # (c, n, n)
-    impulse = (impact_speed * scale).unsqueeze(-1) * sim.normal # on j, from i
+    impulse = 2 * (impact_speed * scale).unsqueeze(-1) * sim.normal # on j, from i
     shift = (sim.overlap * scale).unsqueeze(-1) * sim.normal
     sim.kick += sim.inv_mass[:, :, None] * impulse.sum(dim=1)
     sim.shift += sim.inv_mass[:, :, None] * shift.sum(dim=1)

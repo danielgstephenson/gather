@@ -8,15 +8,25 @@ import { join } from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
 import { Server, type Socket, type DefaultEventsMap } from 'socket.io'
 import { Simulation } from './simulation.js'
+import { range } from '../shared/math.js'
+import { agentCount } from '../shared/params.js'
 
 export type IOServer = Server<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap, object>
 export type IOSocket = Socket<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap, object>
+export type Player = {
+  socket: IOSocket
+  id: number | null
+  action: number
+}
 
 export class Messenger {
   token = `${Math.random()}`
   app: Express
   io: IOServer
   sim: Simulation
+  actions = range(agentCount).map(_ => 0)
+  agentIds: number[] = []
+  players: Player[] = []
 
   constructor() {
     this.app = express()
@@ -31,24 +41,50 @@ export class Messenger {
     })
     this.app.use(express.static(publicDir, { index: false }))
     this.sim = new Simulation()
-    this.sim.onInit = orbs => this.io.emit('init', orbs)
-    this.sim.onState = position => this.io.volatile.emit('state', position)
+    this.sim.onInit = orbs => {
+      this.agentIds = range(orbs.length).filter(i => orbs[i].type === 'agent')
+      this.io.emit('init', orbs)
+      this.token = `${Math.random()}`
+      this.io.emit('token', this.token)
+    }
+    this.sim.onState = positions => this.io.volatile.emit('state', positions)
     this.setupIo()
     const secure = this.io.httpServer instanceof HttpsServer
     const hasEnvPort = process.env.PORT != null
     const port = hasEnvPort ? Number(process.env.PORT) : secure ? 443 : 3000
     void this.listen(port)
-    setInterval(() => this.update(), 20)
+    setInterval(() => this.sendActions(), 10)
   }
 
   setupIo(): void {
-    this.io.on('connection', socket => {
+    this.io.on('connection', (socket: IOSocket) => {
+      socket.emit('token', this.token)
       if (this.sim.orbs != null) socket.emit('init', this.sim.orbs)
+      const takenIds = this.players.map(player => player.id)
+      const openIds = this.agentIds.filter(id => !takenIds.includes(id))
+      const id = openIds.length > 0 ? Math.min(...openIds) : null
+      const player = { socket, id, action: 0 }
+      this.players.push(player)
+      if (id !== null) {
+        socket.emit('id', id)
+        socket.on('action', (action: unknown) => {
+          if (typeof action === 'number' && Number.isInteger(action) && action >= 0 && action <= 8) {
+            player.action = action
+          }
+        })
+      }
+      socket.on('disconnect', () => {
+        this.players = this.players.filter(player => player.socket.id !== socket.id)
+      })
     })
   }
 
-  update(): void {
-    //
+  sendActions(): void {
+    const actions: Record<number, number> = {}
+    this.players.forEach(player => {
+      if (player.id !== null) actions[player.id] = player.action
+    })
+    this.sim.sendActions(actions)
   }
 
   async listen(port: number): Promise<void> {
