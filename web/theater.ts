@@ -82,9 +82,7 @@ export class Theater extends Container {
     state.charges.forEach((charge, i) => (this.stars[i].charge = charge))
     state.scores.forEach((score, i) => (this.agents[i].score = score))
     state.positions.forEach(([x, y], i) => this.orbs[i]?.setPosition(x, y))
-    this.stars.forEach(star => {
-      star.sprite.visible = star.charge >= 1
-    })
+    this.stars.forEach(star => star.update())
     this.links.forEach(([owner, blade], k) => {
       const a = state.positions[owner]
       const b = state.positions[blade]
@@ -92,11 +90,13 @@ export class Theater extends Container {
     })
     if (this.id != null) {
       const agent = this.orbs[this.id]
-      if (!(agent instanceof Agent)) return
-      this.camera.position = [agent.container.position.x, agent.container.position.y]
-      this.cornerLabels.forEach(cornerLabel => {
-        cornerLabel.innerText = agent.score.toFixed(0)
-      })
+      if (agent instanceof Agent) {
+        this.camera.position = [agent.container.position.x, agent.container.position.y]
+        const scoreText = agent.score.toFixed(0)
+        this.cornerLabels.forEach(cornerLabel => {
+          if (cornerLabel.textContent !== scoreText) cornerLabel.textContent = agent.score.toFixed(0)
+        })
+      }
     }
     this.layout()
   }

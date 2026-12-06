@@ -11,7 +11,6 @@ export const starCount = params.star_count
 
 export const rockColor = 'hsl(0 0% 20%)'
 export const starColor = 'hsl(60, 100%, 50%)'
-export const ringColor = 'hsl(60, 100%, 20%)'
 export const hudColor = 'hsl(60 0% 100% / 30%)'
 export const selfColor = 'hsl(220 100% 40%)'
 export const agentColor = 'hsl(120 100% 27%)'
