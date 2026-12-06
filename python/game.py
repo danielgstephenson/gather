@@ -1,3 +1,4 @@
+from math import ceil
 import os
 os.environ.setdefault('GATHER_DEVICE', 'cpu')
 
@@ -82,7 +83,9 @@ def main():
         sim.force[0, sim.agent_ids] = action_tensor[actions] * move_power
         step(sim)
         positions = [[round(x, 2), round(y, 2)] for x, y in sim.position[0].tolist()]
-        send({"type": "state", "positions": positions})
+        charges = [round(x, 3) for x in sim.charge[0].tolist()]
+        scores = [ceil(x) for x in sim.score[0].tolist()]
+        send({"type": "state", "positions": positions, "charges": charges, "scores": scores})
         now = time.perf_counter()
         next_tick = max(next_tick + time_step, now - 0.25)
         time.sleep(max(0.0, next_tick - now))

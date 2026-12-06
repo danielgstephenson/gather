@@ -58,10 +58,10 @@ body {
 .corner {
   display: flex;
   flex-direction: column;
-  justify-content: space-evenly;
+  justify-content: center;
   align-items: center;
   position: absolute;
-  width: 13vmin;
+  width: 25vmin;
   height: 13vmin;
 }
 .cornerLabel {

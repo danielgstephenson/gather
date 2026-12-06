@@ -24,12 +24,16 @@ blade_radius: float = params['blade_radius']
 star_radius: float = params['star_radius']
 agent_drag: float = params['agent_drag']
 blade_drag: float = params['blade_drag']
+rock_drag: float = params['rock_drag']
 spring_power: float = params['spring_power']
 move_power: float = params['move_power']
 max_speed: float = params['max_speed']
 rock_count: int = params['rock_count']
 agent_count: int = params['agent_count']
 star_count: int = params['star_count']
+charge_time: float = params['charge_time']
+star_value: float = params['star_value']
+score_decay: float = params['score_decay']
 
 action_vector_list = [[0.0,0.0]]
 for i in range(8):
@@ -91,7 +95,8 @@ class Rock(Orb):
         radius = agent_radius * (2 + 2 * torch.rand(sim.count, dtype=physics_dtype))
         super().__init__(sim, radius)
         self.sim.rocks.append(self)
-        self.mass = 0.004 * self.radius ** 2
+        self.drag = rock_drag
+        self.mass = 0.005 * self.radius ** 2
 
 class Star(Orb):
     def __init__(self, sim: Simulation):
@@ -129,10 +134,12 @@ class Simulation:
         for _ in range(rock_count): Rock(self)
         for _ in range(star_count): Star(self)
         for _ in range(agent_count): Agent(self)
+        self.charge = torch.ones(self.count, len(self.stars), dtype=physics_dtype) # (c, stars)
+        self.score = torch.zeros(self.count, len(self.agents), dtype=physics_dtype) # (c, agents)
         n = len(self.orbs)
         shape = (self.count, n, 2)
         self.position = get_random_vectors(self.count, n, scale = world_radius)
-        self.velocity = get_random_vectors(self.count, n, scale = 0.5 * max_speed)
+        self.velocity = get_random_vectors(self.count, n, scale = 0.1 * max_speed)
         self.force = torch.zeros(shape, dtype=physics_dtype)
         self.kick = torch.zeros(shape, dtype=physics_dtype)
         self.shift = torch.zeros(shape, dtype=physics_dtype)
@@ -158,7 +165,7 @@ class Simulation:
         self.measure()
     def measure(self):
         self.vector = self.position.unsqueeze(1) - self.position.unsqueeze(2) # (c, n, n, 2), from i to j
-        self.distance = self.vector.norm(dim=-1) # (c, n, n)
+        self.distance = magnitude(self.vector) # (c, n, n)
         self.normal = self.vector / self.distance.clamp(min=1e-12).unsqueeze(-1) # (c, n, n, 2)
         self.overlap = self.radius[:, :, None] + self.radius[:, None, :] - self.distance
     def per_world(self, values: list) -> Tensor:
@@ -170,7 +177,7 @@ def set_collision(collides: Tensor, ids_a: Tensor, ids_b: Tensor, value: bool):
     collides[ids_b[:, None], ids_a[None, :]] = value
 
 def collide_boundary(sim: Simulation):
-    distance = sim.position.norm(dim=-1, keepdim=True) # (c, n, 1)
+    distance = magnitude(sim.position, keepdim=True) # (c, n, 1)
     normal = sim.position / distance.clamp(min=1e-12) # outward
     overlap = distance + sim.radius[:, :, None] - world_radius # (c, n, 1)
     outward_speed = (sim.velocity * normal).sum(-1, keepdim=True).clamp(min=0)
@@ -188,14 +195,27 @@ def collide(sim: Simulation):
     sim.kick += sim.inv_mass[:, :, None] * impulse.sum(dim=1)
     sim.shift += sim.inv_mass[:, :, None] * shift.sum(dim=1)
 
-def step(sim: Simulation):
-    sim.measure()
-    collide(sim)
-    integrate(sim)
-    sim.force.zero_()
-    sim.kick.zero_()
-    sim.shift.zero_()
-    sim.time += time_step
+def pull(sim: Simulation):
+    vector = sim.vector[:, sim.blade_ids, sim.owner_ids]
+    sim.force[:, sim.blade_ids, :] += spring_power * vector
+
+def drift(sim: Simulation):
+    velocity = sim.velocity[:, sim.rock_ids, :]
+    speed = magnitude(velocity, keepdim=True)
+    direction = velocity / speed.clamp(min=1e-12)
+    drift_force = torch.where(speed > 0.1 * max_speed, 0, direction * 0.5 * move_power)
+    sim.force[:, sim.rock_ids, :] += drift_force
+
+def charge(sim: Simulation):
+    agent_touch = sim.overlap[:, sim.star_ids[:, None], sim.agent_ids[None, :]] > 0 # (c, stars, agents)
+    blade_touch = sim.overlap[:, sim.star_ids[:, None], sim.blade_ids[None, :]] > 0 # (c, stars, agents)
+    touch = agent_touch | blade_touch
+    full = sim.charge >= 1
+    drained = touch.any(dim=2) # (c, stars)
+    collected = touch.sum(dim=2) == 1 # (c, stars)
+    award = touch & (full & collected).unsqueeze(2) # (c, stars, agents)
+    sim.score += star_value * award.sum(dim=1) - score_decay * time_step * sim.score # (c, agents)
+    sim.charge = torch.where(drained, 0, sim.charge + time_step / charge_time).clamp(max=1)
 
 def integrate(sim: Simulation):
     dt = time_step
@@ -203,9 +223,21 @@ def integrate(sim: Simulation):
     drag = sim.drag[None, :, None] 
     sim.velocity += sim.kick + sim.force*inv_mass*dt
     sim.velocity *= (1 - drag * dt)
-    speed = sim.velocity.norm(dim=-1, keepdim=True)
+    speed = magnitude(sim.velocity, keepdim=True)
     sim.velocity *= (max_speed / speed.clamp(min=max_speed))
     sim.position += sim.shift + sim.velocity*dt
+
+def step(sim: Simulation):
+    sim.measure()
+    collide(sim)
+    charge(sim)
+    pull(sim)
+    drift(sim)
+    integrate(sim)
+    sim.force.zero_()
+    sim.kick.zero_()
+    sim.shift.zero_()
+    sim.time += time_step
 
 def get_random_directions(*size: int)->Tensor:
     normals = torch.randn(*size, 2, dtype=physics_dtype)
@@ -216,3 +248,6 @@ def get_random_vectors(*size: int, scale: float) ->Tensor:
     directions = get_random_directions(*size)
     scales = scale*torch.sqrt(torch.rand(*size, dtype=physics_dtype)).unsqueeze(-1)
     return scales*directions
+
+def magnitude(x: Tensor, keepdim: bool = False) -> Tensor:
+    return x.norm(dim=-1, keepdim=keepdim)

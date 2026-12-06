@@ -1,18 +1,9 @@
 import { Application, Container } from 'pixi.js'
 import { Orb } from './orb/orb.js'
-import {
-  agentColor,
-  agentCount,
-  bladeColor,
-  rockCount,
-  selfBladeColor,
-  selfColor,
-  starCount,
-  worldRadius,
-} from '../shared/params.js'
+import { agentColor, agentCount, bladeColor, rockCount, selfBladeColor, selfColor, starCount, worldRadius } from '../shared/params.js'
 import { Spring } from './spring.js'
 import { range } from '../shared/math.js'
-import { type OrbInfo, type Position } from '../shared/messages.js'
+import { type OrbInfo, type Position, type StateMessage } from '../shared/messages.js'
 import { Star } from './orb/star.js'
 import { Rock } from './orb/rock.js'
 import { Agent } from './orb/agent.js'
@@ -25,16 +16,17 @@ export type Camera = {
 
 export class Theater extends Container {
   div = document.getElementById('theater') as HTMLDivElement
+  cornerLabels = document.querySelectorAll<HTMLDivElement>('.cornerLabel')
   app: Application
   rockContainer = new Container()
   starContainer = new Container()
   springContainer = new Container()
   agentContainer = new Container()
   bladeContainer = new Container()
-  rocks: Orb[] = []
-  stars: Orb[] = []
-  agents: Orb[] = []
-  blades: Orb[] = []
+  rocks: Rock[] = []
+  stars: Star[] = []
+  agents: Agent[] = []
+  blades: Blade[] = []
   springs: Spring[] = []
   orbs: Orb[] = []
   links: [number, number][] = []
@@ -86,15 +78,25 @@ export class Theater extends Container {
     this.visible = true
   }
 
-  update(positions: Position[]): void {
-    positions.forEach(([x, y], i) => this.orbs[i]?.setPosition(x, y))
+  update(state: StateMessage): void {
+    state.charges.forEach((charge, i) => (this.stars[i].charge = charge))
+    state.scores.forEach((score, i) => (this.agents[i].score = score))
+    state.positions.forEach(([x, y], i) => this.orbs[i]?.setPosition(x, y))
+    this.stars.forEach(star => {
+      star.sprite.visible = star.charge >= 1
+    })
     this.links.forEach(([owner, blade], k) => {
-      const a = positions[owner]
-      const b = positions[blade]
+      const a = state.positions[owner]
+      const b = state.positions[blade]
       if (a != null && b != null) this.springs[k]?.setEnds(a[0], a[1], b[0], b[1])
     })
     if (this.id != null) {
-      this.camera.position = [this.orbs[this.id].container.position.x, this.orbs[this.id].container.position.y]
+      const agent = this.orbs[this.id]
+      if (!(agent instanceof Agent)) return
+      this.camera.position = [agent.container.position.x, agent.container.position.y]
+      this.cornerLabels.forEach(cornerLabel => {
+        cornerLabel.innerText = agent.score.toFixed(0)
+      })
     }
     this.layout()
   }

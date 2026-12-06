@@ -17,7 +17,7 @@ export function initStarTexture(renderer: Renderer): void {
     else graphics.lineTo(x, y)
   })
   graphics.closePath()
-  graphics.fill({ color: 0xffffff })
+  graphics.fill(0xffffff)
   starTexture = renderer.generateTexture({
     target: graphics,
     frame: new Rectangle(0, 0, 2 * textureRadius, 2 * textureRadius),

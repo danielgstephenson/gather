@@ -4,12 +4,16 @@
   "agent_radius": 15,
   "blade_radius": 10,
   "star_radius": 15,
-  "agent_drag": 2.0,
-  "blade_drag": 0.4,
-  "spring_power": 4,
-  "move_power": 150,
-  "max_speed": 100,
+  "agent_drag": 1.0,
+  "blade_drag": 0.01,
+  "rock_drag": 0.5,
+  "spring_power": 3,
+  "move_power": 70,
+  "max_speed": 150,
   "rock_count": 3,
   "agent_count": 3,
-  "star_count": 3
+  "star_count": 3,
+  "charge_time": 20,
+  "star_value": 50,
+  "score_decay": 0.02
 }

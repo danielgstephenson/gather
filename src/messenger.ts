@@ -47,7 +47,7 @@ export class Messenger {
       this.token = `${Math.random()}`
       this.io.emit('token', this.token)
     }
-    this.sim.onState = positions => this.io.volatile.emit('state', positions)
+    this.sim.onState = state => this.io.volatile.emit('state', state)
     this.setupIo()
     const secure = this.io.httpServer instanceof HttpsServer
     const hasEnvPort = process.env.PORT != null
@@ -74,7 +74,7 @@ export class Messenger {
         })
       }
       socket.on('disconnect', () => {
-        this.players = this.players.filter(player => player.socket.id !== socket.id)
+        this.players = this.players.filter(p => p.socket.id !== socket.id)
       })
     })
   }

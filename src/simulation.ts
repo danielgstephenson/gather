@@ -2,13 +2,12 @@ import { spawn, type ChildProcessByStdio } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
-import type { OrbInfo, Position, SimulationMessage } from '../shared/messages.js'
+import type { OrbInfo, SimulationMessage, StateMessage } from '../shared/messages.js'
 
 export class Simulation {
   orbs: OrbInfo[] | null = null
-  positions: Position[] | null = null
   onInit: (orbs: OrbInfo[]) => void = () => {}
-  onState: (position: Position[]) => void = () => {}
+  onState: (message: StateMessage) => void = () => {}
   private child: ChildProcessByStdio<Writable, Readable, null>
 
   constructor() {
@@ -47,8 +46,7 @@ export class Simulation {
       this.orbs = message.orbs
       this.onInit(message.orbs)
     } else if (message.type === 'state') {
-      this.positions = message.positions
-      this.onState(message.positions)
+      this.onState(message)
     }
   }
 }
