@@ -1,5 +1,6 @@
 {
   "time_step": 0.02,
+  "brain_size": 64,
   "agent_radius": 15,
   "blade_radius": 10,
   "star_radius": 25,

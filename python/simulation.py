@@ -18,6 +18,7 @@ torch.set_printoptions(sci_mode=False, precision=4)
 
 params = json.loads((Path(__file__).parent.parent / 'shared' / 'params.json').read_text())
 time_step: float = params['time_step']
+brain_size: int = params['brain_size']
 world_radius_min: float = params['world_radius_min']
 world_radius_max: float = params['world_radius_max']
 agent_radius: float = params['agent_radius']
@@ -135,8 +136,9 @@ class Simulation:
         for _ in range(rock_count): Rock(self)
         for _ in range(star_count): Star(self)
         for _ in range(agent_count): Agent(self)
-        self.charge = torch.ones(self.count, len(self.stars), dtype=physics_dtype) # (c, stars)
-        self.score = torch.zeros(self.count, len(self.agents), dtype=physics_dtype) # (c, agents)
+        self.charge = torch.ones(self.count, star_count, dtype=physics_dtype) # (c, stars)
+        self.score = torch.zeros(self.count, agent_count, dtype=physics_dtype) # (c, agents)
+        self.brain = torch.randint(0,2,(self.count,agent_count,brain_size),dtype=physics_dtype)  # (c, agents, brain_size)
         n = len(self.orbs)
         self.world_radius = torch.empty(self.count, dtype=physics_dtype).uniform_(world_radius_min, world_radius_max) # (c,)
         spawn_radius = (self.world_radius - star_radius)[:, None, None] # (c, 1, 1)
