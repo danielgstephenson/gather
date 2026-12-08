@@ -18,7 +18,8 @@ torch.set_printoptions(sci_mode=False, precision=4)
 
 params = json.loads((Path(__file__).parent.parent / 'shared' / 'params.json').read_text())
 time_step: float = params['time_step']
-world_radius: float = params['world_radius']
+world_radius_min: float = params['world_radius_min']
+world_radius_max: float = params['world_radius_max']
 agent_radius: float = params['agent_radius']
 blade_radius: float = params['blade_radius']
 star_radius: float = params['star_radius']
@@ -92,7 +93,7 @@ class Orb(Entity):
 
 class Rock(Orb):
     def __init__(self, sim: Simulation):
-        radius = agent_radius * (2 + 2 * torch.rand(sim.count, dtype=physics_dtype))
+        radius = agent_radius * (2 + 4 * torch.rand(sim.count, dtype=physics_dtype))
         super().__init__(sim, radius)
         self.sim.rocks.append(self)
         self.drag = rock_drag
@@ -137,8 +138,10 @@ class Simulation:
         self.charge = torch.ones(self.count, len(self.stars), dtype=physics_dtype) # (c, stars)
         self.score = torch.zeros(self.count, len(self.agents), dtype=physics_dtype) # (c, agents)
         n = len(self.orbs)
+        self.world_radius = torch.empty(self.count, dtype=physics_dtype).uniform_(world_radius_min, world_radius_max) # (c,)
+        spawn_radius = (self.world_radius - star_radius)[:, None, None] # (c, 1, 1)
         shape = (self.count, n, 2)
-        self.position = get_random_vectors(self.count, n, scale = world_radius)
+        self.position = get_random_vectors(self.count, n, scale = spawn_radius)
         self.velocity = get_random_vectors(self.count, n, scale = 0.1 * max_speed)
         self.force = torch.zeros(shape, dtype=physics_dtype)
         self.kick = torch.zeros(shape, dtype=physics_dtype)
@@ -179,7 +182,7 @@ def set_collision(collides: Tensor, ids_a: Tensor, ids_b: Tensor, value: bool):
 def collide_boundary(sim: Simulation):
     distance = magnitude(sim.position, keepdim=True) # (c, n, 1)
     normal = sim.position / distance.clamp(min=1e-12) # outward
-    overlap = distance + sim.radius[:, :, None] - world_radius # (c, n, 1)
+    overlap = distance + sim.radius[:, :, None] - sim.world_radius[:, None, None] # (c, n, 1)
     outward_speed = (sim.velocity * normal).sum(-1, keepdim=True).clamp(min=0)
     hit = overlap > 0
     sim.kick -= torch.where(hit, 2 * outward_speed * normal, 0)
@@ -203,19 +206,34 @@ def drift(sim: Simulation):
     velocity = sim.velocity[:, sim.rock_ids, :]
     speed = magnitude(velocity, keepdim=True)
     direction = velocity / speed.clamp(min=1e-12)
-    drift_force = torch.where(speed > 0.1 * max_speed, 0, direction * 0.5 * move_power)
+    drift_force = torch.where(speed > 0.1 * max_speed, 0, direction * 2 * move_power)
     sim.force[:, sim.rock_ids, :] += drift_force
 
 def charge(sim: Simulation):
-    agent_touch = sim.overlap[:, sim.star_ids[:, None], sim.agent_ids[None, :]] > 0 # (c, stars, agents)
-    blade_touch = sim.overlap[:, sim.star_ids[:, None], sim.blade_ids[None, :]] > 0 # (c, stars, agents)
-    touch = agent_touch | blade_touch
+    agent_overlap = sim.overlap[:, sim.star_ids[:, None], sim.agent_ids[None, :]] > 0 # (c, stars, agents)
+    blade_overlap = sim.overlap[:, sim.star_ids[:, None], sim.blade_ids[None, :]] > 0 # (c, stars, agents)
+    overlap = agent_overlap | blade_overlap
     full = sim.charge >= 1
-    drained = touch.any(dim=2) # (c, stars)
-    collected = touch.sum(dim=2) == 1 # (c, stars)
-    award = touch & (full & collected).unsqueeze(2) # (c, stars, agents)
+    drained = overlap.any(dim=2) & full # (c, stars)
+    collected = overlap.sum(dim=2) == 1 # (c, stars)
+    award = overlap & (full & collected).unsqueeze(2) # (c, stars, agents)
     sim.score += star_value * award.sum(dim=1) - score_decay * time_step * sim.score # (c, agents)
     sim.charge = torch.where(drained, 0, sim.charge + time_step / charge_time).clamp(max=1)
+
+def respawn(sim: Simulation):
+    hit = sim.overlap[:, sim.blade_ids[:, None], sim.agent_ids[None, :]] > 0 # (c, blades, agents)
+    own = sim.owner_ids[:, None] == sim.agent_ids[None, :] # (blades, agents)
+    hit = hit & ~own
+    dead = hit.any(dim=1) # (c, agents)
+    sim.score = torch.where(dead, 0, sim.score)
+    spawn = get_random_vectors(sim.count, len(sim.agents), scale = (sim.world_radius - star_radius)[:, None, None]) # (c, agents, 2)
+    owner = own.long().argmax(dim=1) # (blades,), which agent each blade belongs to
+    agent_mask = dead.unsqueeze(-1) # (c, agents, 1)
+    blade_mask = dead[:, owner].unsqueeze(-1) # (c, blades, 1)
+    sim.position[:, sim.agent_ids] = torch.where(agent_mask, spawn, sim.position[:, sim.agent_ids])
+    sim.velocity[:, sim.agent_ids] = torch.where(agent_mask, 0, sim.velocity[:, sim.agent_ids])
+    sim.position[:, sim.blade_ids] = torch.where(blade_mask, spawn[:, owner], sim.position[:, sim.blade_ids])
+    sim.velocity[:, sim.blade_ids] = torch.where(blade_mask, 0, sim.velocity[:, sim.blade_ids])
 
 def integrate(sim: Simulation):
     dt = time_step
@@ -234,6 +252,7 @@ def step(sim: Simulation):
     pull(sim)
     drift(sim)
     integrate(sim)
+    respawn(sim)
     sim.force.zero_()
     sim.kick.zero_()
     sim.shift.zero_()
@@ -244,7 +263,7 @@ def get_random_directions(*size: int)->Tensor:
     unit = F.normalize(normals, dim=-1)
     return unit
 
-def get_random_vectors(*size: int, scale: float) ->Tensor:
+def get_random_vectors(*size: int, scale: float | Tensor) ->Tensor:
     directions = get_random_directions(*size)
     scales = scale*torch.sqrt(torch.rand(*size, dtype=physics_dtype)).unsqueeze(-1)
     return scales*directions

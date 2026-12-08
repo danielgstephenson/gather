@@ -10,6 +10,7 @@ import { Server, type Socket, type DefaultEventsMap } from 'socket.io'
 import { Simulation } from './simulation.js'
 import { range } from '../shared/math.js'
 import { agentCount } from '../shared/params.js'
+import type { InitMessage } from '../shared/messages.js'
 
 export type IOServer = Server<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap, object>
 export type IOSocket = Socket<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap, object>
@@ -41,13 +42,14 @@ export class Messenger {
     })
     this.app.use(express.static(publicDir, { index: false }))
     this.sim = new Simulation()
-    this.sim.onInit = orbs => {
-      this.agentIds = range(orbs.length).filter(i => orbs[i].type === 'agent')
-      this.io.emit('init', orbs)
+    this.sim.onInit = (message: InitMessage) => {
+      this.agentIds = range(message.orbs.length).filter(i => message.orbs[i].type === 'agent')
+      this.io.emit('init', message)
       this.token = `${Math.random()}`
       this.io.emit('token', this.token)
     }
     this.sim.onState = state => this.io.volatile.emit('state', state)
+    this.sim.onStars = stars => this.io.emit('stars', stars)
     this.setupIo()
     const secure = this.io.httpServer instanceof HttpsServer
     const hasEnvPort = process.env.PORT != null
@@ -59,7 +61,8 @@ export class Messenger {
   setupIo(): void {
     this.io.on('connection', (socket: IOSocket) => {
       socket.emit('token', this.token)
-      if (this.sim.orbs != null) socket.emit('init', this.sim.orbs)
+      if (this.sim.init != null) socket.emit('init', this.sim.init)
+      if (this.sim.stars != null) socket.emit('stars', this.sim.stars)
       const takenIds = this.players.map(player => player.id)
       const openIds = this.agentIds.filter(id => !takenIds.includes(id))
       const id = openIds.length > 0 ? Math.min(...openIds) : null

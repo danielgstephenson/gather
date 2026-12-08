@@ -63,8 +63,12 @@ def main():
     player_actions = torch.zeros(agent_count, dtype=torch.long)
     piloted = torch.zeros(agent_count, dtype=torch.bool)
     threading.Thread(target=read_stdin, daemon=True).start()
-    send({"type": "init", "orbs": describe(sim)})
+    world_radius = round(sim.world_radius[0].item(), 2)
+    send({ "type": "init", "world_radius": world_radius, "orbs": describe(sim) })
     next_tick = time.perf_counter()
+    star_set = set(sim.star_ids.tolist())
+    mover_ids = torch.tensor([i for i in range(len(sim.orbs)) if i not in star_set], dtype=torch.long)
+    sent_stars = None
     while True:
         while not inbox.empty():
             message = inbox.get()
@@ -81,10 +85,14 @@ def main():
         actions = torch.where(piloted, player_actions, choose_bot_actions(sim))
         sim.force[0, sim.agent_ids] = action_tensor[actions] * move_power
         step(sim)
-        positions = [[round(x, 2), round(y, 2)] for x, y in sim.position[0].tolist()]
+        stars = [[round(x, 2), round(y, 2)] for x, y in sim.position[0, sim.star_ids].tolist()]
+        if stars != sent_stars:
+            send({ "type": "stars", "positions": stars })
+            sent_stars = stars
+        positions = [[round(x, 2), round(y, 2)] for x, y in sim.position[0, mover_ids].tolist()]
         charges = [round(x, 3) for x in sim.charge[0].tolist()]
         scores = [round(x) for x in sim.score[0].tolist()]
-        send({"type": "state", "positions": positions, "charges": charges, "scores": scores})
+        send({ "type": "state", "positions": positions, "charges": charges, "scores": scores})
         now = time.perf_counter()
         next_tick = max(next_tick + time_step, now - 0.25)
         time.sleep(max(0.0, next_tick - now))

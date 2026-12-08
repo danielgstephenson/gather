@@ -1,9 +1,9 @@
 import { Application, Container } from 'pixi.js'
 import { Orb } from './orb/orb.js'
-import { agentColor, agentCount, bladeColor, rockCount, selfBladeColor, selfColor, starCount, worldRadius } from '../shared/params.js'
+import { agentColor, agentCount, bladeColor, rockCount, selfBladeColor, selfColor, starCount } from '../shared/params.js'
 import { Spring } from './spring.js'
 import { range } from '../shared/math.js'
-import { type OrbInfo, type Position, type StateMessage } from '../shared/messages.js'
+import { type InitMessage, type Position, type StateMessage } from '../shared/messages.js'
 import { Star } from './orb/star.js'
 import { Rock } from './orb/rock.js'
 import { Agent } from './orb/agent.js'
@@ -23,12 +23,14 @@ export class Theater extends Container {
   springContainer = new Container()
   agentContainer = new Container()
   bladeContainer = new Container()
+  boundary: Orb
   rocks: Rock[] = []
   stars: Star[] = []
   agents: Agent[] = []
   blades: Blade[] = []
   springs: Spring[] = []
   orbs: Orb[] = []
+  movers: Orb[] = []
   links: [number, number][] = []
   private id: number | null = null
   camera = {
@@ -41,7 +43,7 @@ export class Theater extends Container {
     this.app = app
     this.app.stage.addChild(this)
     this.visible = false
-    void new Orb(this, worldRadius, 'black')
+    this.boundary = new Orb(this, 500, 'black')
     this.addChild(this.starContainer)
     this.addChild(this.rockContainer)
     this.addChild(this.springContainer)
@@ -58,7 +60,7 @@ export class Theater extends Container {
     this.layout()
   }
 
-  build(orbInfos: OrbInfo[]): void {
+  build(message: InitMessage): void {
     const unused = {
       rock: [...this.rocks],
       star: [...this.stars],
@@ -67,7 +69,8 @@ export class Theater extends Container {
     }
     this.orbs = []
     this.links = []
-    orbInfos.forEach((orbInfo, i) => {
+    this.boundary.setRadius(message.world_radius)
+    message.orbs.forEach((orbInfo, i) => {
       const orb = unused[orbInfo.type].shift()
       if (orb == null) throw new Error(`init has more ${orbInfo.type} orbs than the theater built`)
       orb.id = i
@@ -75,18 +78,23 @@ export class Theater extends Container {
       this.orbs.push(orb)
       if (orbInfo.owner != null) this.links.push([orbInfo.owner, i])
     })
+    this.movers = this.orbs.filter(orb => !(orb instanceof Star))
     this.visible = true
+  }
+
+  placeStars(positions: Position[]): void {
+    positions.forEach(([x, y], i) => this.stars[i]?.setPosition(x, y))
   }
 
   update(state: StateMessage): void {
     state.charges.forEach((charge, i) => (this.stars[i].charge = charge))
     state.scores.forEach((score, i) => (this.agents[i].score = score))
-    state.positions.forEach(([x, y], i) => this.orbs[i]?.setPosition(x, y))
+    state.positions.forEach(([x, y], i) => this.movers[i]?.setPosition(x, y))
     this.stars.forEach(star => star.update())
     this.links.forEach(([owner, blade], k) => {
-      const a = state.positions[owner]
-      const b = state.positions[blade]
-      if (a != null && b != null) this.springs[k]?.setEnds(a[0], a[1], b[0], b[1])
+      const a = this.orbs[owner]?.container.position
+      const b = this.orbs[blade]?.container.position
+      if (a != null && b != null) this.springs[k]?.setEnds(a.x, a.y, b.x, b.y)
     })
     if (this.id != null) {
       const agent = this.orbs[this.id]

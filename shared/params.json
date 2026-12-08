@@ -1,6 +1,5 @@
 {
   "time_step": 0.02,
-  "world_radius": 200,
   "agent_radius": 15,
   "blade_radius": 10,
   "star_radius": 25,
@@ -9,11 +8,13 @@
   "rock_drag": 0.5,
   "spring_power": 3,
   "move_power": 70,
-  "max_speed": 150,
-  "rock_count": 3,
-  "agent_count": 3,
-  "star_count": 3,
+  "max_speed": 200,
   "charge_time": 20,
-  "star_value": 20,
-  "score_decay": 0.02
+  "star_value": 10,
+  "score_decay": 0.01,
+  "world_radius_min": 600,
+  "world_radius_max": 1000,
+  "rock_count": 20,
+  "agent_count": 20,
+  "star_count": 50
 }

@@ -6,7 +6,17 @@ export interface OrbInfo {
 
 export type Position = [number, number]
 
-export type InitMessage = { type: 'init'; orbs: OrbInfo[] }
+export type InitMessage = {
+  type: 'init'
+  world_radius: number
+  orbs: OrbInfo[]
+}
+
+export type StarsMessage = {
+  type: 'stars'
+  positions: Position[]
+}
+
 
 export type StateMessage = {
   type: 'state'
@@ -15,4 +25,4 @@ export type StateMessage = {
   scores: number[]
 }
 
-export type SimulationMessage = InitMessage | StateMessage
+export type SimulationMessage = InitMessage | StateMessage | StarsMessage

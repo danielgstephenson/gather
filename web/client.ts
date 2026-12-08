@@ -1,7 +1,7 @@
 import type { Application } from 'pixi.js'
 import { io, type Socket } from 'socket.io-client'
 import { Theater } from './theater.js'
-import type { OrbInfo, StateMessage } from '../shared/messages.js'
+import type { InitMessage, StarsMessage, StateMessage } from '../shared/messages.js'
 import { Input } from './input.js'
 import { InputDevice } from 'pixijs-input-devices'
 import { dirToAction, getMagnitude, normalize } from '../shared/math.js'
@@ -21,8 +21,11 @@ export class Client {
       console.log('connected', this.socket.id)
       this.action = 0
     })
-    this.socket.on('init', (orbs: OrbInfo[]) => {
-      this.theater.build(orbs)
+    this.socket.on('init', (message: InitMessage) => {
+      this.theater.build(message)
+    })
+    this.socket.on('stars', (message: StarsMessage) => {
+      this.theater.placeStars(message.positions)
     })
     this.socket.on('state', (state: StateMessage) => {
       this.theater.update(state)
