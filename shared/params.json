@@ -12,9 +12,9 @@
   "charge_time": 20,
   "star_value": 10,
   "score_decay": 0.01,
-  "world_radius_min": 600,
-  "world_radius_max": 1000,
-  "rock_count": 20,
-  "agent_count": 20,
-  "star_count": 50
+  "world_radius_min": 250,
+  "world_radius_max": 300,
+  "rock_count": 0,
+  "agent_count": 1,
+  "star_count": 4
 }

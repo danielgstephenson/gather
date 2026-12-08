@@ -165,7 +165,7 @@ class Simulation:
         set_collision(collides, self.star_ids, self.star_ids, True)
         collides.fill_diagonal_(False)
         self.pair_scale = torch.where(collides, 1 / mass_factor, 0)
-        self.measure()
+        self.observation = observe(self)
     def measure(self):
         self.vector = self.position.unsqueeze(1) - self.position.unsqueeze(2) # (c, n, n, 2), from i to j
         self.distance = magnitude(self.vector) # (c, n, n)
@@ -256,7 +256,37 @@ def step(sim: Simulation):
     sim.force.zero_()
     sim.kick.zero_()
     sim.shift.zero_()
+    sim.observation = observe(sim)
     sim.time += time_step
+
+def observe(sim: Simulation)-> Tensor:
+    sim.measure()
+    constant = torch.ones(sim.count, len(sim.agents), 1, dtype=physics_dtype)
+    own_velocity = sim.velocity[:, sim.agent_ids, :] / max_speed # (c, agents, 2)
+    own_blade_position = sim.vector[:, sim.agent_ids, sim.blade_ids, :] # (c, agents, 2)
+    own_blade_velocity = sim.velocity[:, sim.blade_ids, :] / max_speed # (c, agents, 2)
+    k = 3
+    star_distance = sim.distance[:, sim.agent_ids[:, None], sim.star_ids[None, :]] # (c, agents, stars)
+    nearest_stars = star_distance.topk(k, dim=2, largest=False).indices # (c, agents, k), nearest first
+    star_positions = sim.vector[:, sim.agent_ids[:, None], sim.star_ids[None, :]] # (c, agents, stars, 2), relative to the agent
+    near_star_positions = torch.take_along_dim(star_positions, nearest_stars[:, :, :, None], dim=2) # (c, agents, k, 2)
+    near_star_charges = torch.take_along_dim(sim.charge[:, None, :], nearest_stars, dim=2) # (c, agents, k)
+    own_position = sim.position[:, sim.agent_ids, :] # (c, agents, 2)
+    dist_to_center = magnitude(own_position, keepdim=True) # (c, agents, 1)
+    world_radius = sim.world_radius[:, None, None] # (c, 1, 1)
+    to_boundary = own_position / dist_to_center.clamp(min=1e-12) * (world_radius - dist_to_center) # (c, agents, 2)
+    score = sim.score[:, :, None] # (c, agents, 1)
+    parts = [
+        constant,
+        score / 200,
+        saturate(to_boundary, 300),
+        own_velocity,
+        saturate(own_blade_position, 100),
+        own_blade_velocity,
+        saturate(near_star_positions, 300),
+        near_star_charges
+    ]
+    return torch.cat([part.flatten(start_dim=2) for part in parts], dim=2)
 
 def get_random_directions(*size: int)->Tensor:
     normals = torch.randn(*size, 2, dtype=physics_dtype)
@@ -270,3 +300,9 @@ def get_random_vectors(*size: int, scale: float | Tensor) ->Tensor:
 
 def magnitude(x: Tensor, keepdim: bool = False) -> Tensor:
     return x.norm(dim=-1, keepdim=keepdim)
+
+def clamp_length(x: Tensor, bound: float) -> Tensor:
+    return x * (bound / magnitude(x, keepdim=True).clamp(min=bound))
+
+def saturate(x: Tensor, bound: float) -> Tensor:
+    return clamp_length(x, bound) / bound
