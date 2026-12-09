@@ -1,10 +1,10 @@
 import os
 os.environ.setdefault('GATHER_DEVICE', 'cpu')
-
+from model import load_checkpoint
 import json, queue, sys, threading, time
 import torch
-from torch import Tensor
-from simulation import Blade, Simulation, step, time_step, action_tensor, move_power
+from config import time_step, action_tensor, brain_size
+from simulation import Blade, Simulation, step
 
 def log(*args):
     print(*args, file=sys.stderr)
@@ -52,12 +52,13 @@ def parse_actions(values, slot_of: dict[int, int]) -> dict[int, int] | None:
         parsed[slot_of[int(key)]] = action
     return parsed
 
-def choose_bot_actions(sim: Simulation) -> Tensor:
-    return torch.zeros(len(sim.agents), dtype=torch.long) # placeholder: bots stand still
+sim = Simulation(count=1)
+sim.model.eval()
+load_checkpoint(sim.model, sim.device)
+sim.model.noise = 0
 
 def main():
     torch.set_num_threads(1)
-    sim = Simulation(1)
     agent_count = len(sim.agents)
     slot_of = {agent.orb_index: slot for slot, agent in enumerate(sim.agents)}
     player_actions = torch.zeros(agent_count, dtype=torch.long)
@@ -82,8 +83,7 @@ def main():
                     for slot, action in parsed.items():
                         piloted[slot] = True
                         player_actions[slot] = action
-        actions = torch.where(piloted, player_actions, choose_bot_actions(sim))
-        sim.force[0, sim.agent_ids] = action_tensor[actions] * move_power
+        sim.pilot[0,:] = torch.where(piloted, player_actions, -1)
         step(sim)
         stars = [[round(x, 2), round(y, 2)] for x, y in sim.position[0, sim.star_ids].tolist()]
         if stars != sent_stars:

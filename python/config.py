@@ -1,0 +1,46 @@
+from math import cos, sin, pi
+import sys
+import torch
+import os
+import json
+from pathlib import Path
+
+default_device = 'cuda' if torch.cuda.is_available() else 'cpu'
+device = torch.device(os.environ.get('GATHER_DEVICE', default_device))
+
+print("device = " + str(device), file=sys.stderr)
+physics_dtype = torch.float32
+torch.set_default_device(device)
+torch.set_printoptions(sci_mode=False, precision=4)
+
+params = json.loads((Path(__file__).parent.parent / 'shared' / 'params.json').read_text())
+
+time_step: float = params['time_step']
+agent_radius: float = params['agent_radius']
+blade_radius: float = params['blade_radius']
+star_radius: float = params['star_radius']
+rock_count: int = params['rock_count']
+agent_count: int = params['agent_count']
+star_count: int = params['star_count']
+
+world_radius_min = 250
+world_radius_max = 300
+agent_drag = 1.0
+blade_drag = 0.01
+rock_drag = 0.5
+spring_power = 3
+move_power = 70
+max_speed = 200
+charge_time = 20
+star_value = 10
+score_decay = 0.01
+brain_size = 64
+
+action_vector_list = [[0.0,0.0]]
+for i in range(8):
+    angle = 2 * pi * i / 8
+    vision_dir = [cos(angle), sin(angle)]
+    action_vector_list.append(vision_dir)
+action_tensor = torch.tensor(action_vector_list,dtype=physics_dtype)
+actions = torch.tensor([i for i in range(9)])
+action_count = actions.shape[0]
