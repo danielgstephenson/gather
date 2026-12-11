@@ -19,14 +19,26 @@ sim = Simulation(world_count,block_size)
 model = sim.model
 opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
 
-expected_horizon = 100
+def get_tail_values() -> Tensor:
+    values = []
+    with torch.no_grad():
+        for worlds in torch.arange(sim.world_count).split(1000): # a few worlds at a time, to limit memory
+            tail = Observation(
+                own=sim.observations.own[worlds, :, horizon::stride], # what each agent saw at the end of its window
+                boundary=sim.observations.boundary[worlds, :, horizon::stride],
+                stars=sim.observations.stars[worlds, :, horizon::stride]
+            )
+            values.append(model.value(tail))
+    return torch.cat(values) # (worlds, agents, entries), the value at the end of each window
+
+expected_horizon = 300
 p = max(0, min(1, 1/expected_horizon))
 def get_targets() -> Tensor:
     entry_count = sim.block_size - horizon # entries that can be trained
-    target = torch.zeros(sim.world_count, sim.rewards.shape[1], entry_count) # no bootstrap
+    target = get_tail_values() # (worlds, agents, entries), bootstrap on the value for the tail
     for j in reversed(range(horizon)):
-        target = sim.rewards[:, :, j:j + entry_count] + (1 - p) * target
-    return target # (worlds, agents, entry_count), the discounted gain in score over the horizon
+        target = sim.rewards[:, :, j:j + entry_count:stride] + (1 - p) * target
+    return target # (worlds, agents, entries), the discounted gain in score, for every stride-th entry
 
 def save_checkpoint():
     checkpoint: dict[str, Any] = {
@@ -61,7 +73,7 @@ def train_on_block() -> float:
         boundary=get_samples(sim.observations.boundary, entry_count), # (samples, 1, 3)
         stars=get_samples(sim.observations.stars, entry_count) # (samples, star_view_count, 4)
     )
-    targets = get_samples(get_targets(), entry_count) # (samples,)
+    targets = get_targets().flatten() # (samples,), already strided
     total = 0.0
     batches = torch.randperm(targets.shape[0]).split(batch_size)
     for batch in batches:
