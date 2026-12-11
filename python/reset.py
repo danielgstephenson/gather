@@ -9,7 +9,7 @@ from observe import observe
 
 blade_reach = 100 # how far from its owner a blade can start
 max_score = star_value * star_count / (charge_time * score_decay) # the score a perfect collector would settle at
-near_star_share = 0.8 # share of resets that start the agent within view of a star
+near_star_share = 0.5 # share of resets that start the agent within view of a star
 
 def sample_star_layout(sim: Simulation) -> Tensor:
     spawn_radius = (sim.world_radius - star_radius)[:, None, None] # (worlds, 1, 1)

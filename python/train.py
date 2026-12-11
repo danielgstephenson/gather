@@ -8,6 +8,7 @@ from typing import Any
 from config import action_count
 from model import BotModel, checkpoint_path, checkpoint_stem, load_checkpoint
 from observe import Observation
+from rotate import rotate_observation
 from simulation import Simulation, step
 from reset import reset
 
@@ -89,6 +90,7 @@ def train_on_block() -> float:
         boundary=get_samples(sim.observations.boundary, entry_count), # (samples, 1, 3)
         stars=get_samples(sim.observations.stars, entry_count) # (samples, star_view_count, 4)
     )
+    observations = rotate_observation(observations)
     targets = get_targets().flatten() # (samples,), already strided
     total = 0.0
     batches = torch.randperm(targets.shape[0]).split(batch_size)
@@ -114,8 +116,8 @@ def explore():
     chosen = torch.rand(sim.pilot.shape) < explore_share # (worlds, agents)
     sim.pilot = torch.where(chosen, random_action, -1) # -1 means the bot decides
 
-
 reset(sim, torch.ones(sim.world_count, dtype=torch.bool))
+log(f'start at epoch {epoch} | worlds: {world_count}, explore_share: {explore_share}, hold: {hold}, refresh_epochs: {refresh_epochs}')
 
 print('Training...')
 age = torch.randint(0, game_blocks, (sim.world_count,)) # (worlds,)
