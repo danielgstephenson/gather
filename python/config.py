@@ -22,20 +22,23 @@ star_radius: float = params['star_radius']
 rock_count: int = params['rock_count']
 agent_count: int = params['agent_count']
 star_count: int = params['star_count']
+view_radius: float = params['view_radius']
 
-world_radius_min = 250
-world_radius_max = 300
+world_radius_min = 500
+world_radius_max = 600
+star_separation_min = 300
+star_separation_max = 350
+
 agent_drag = 1.0
 blade_drag = 0.01
 rock_drag = 0.5
 spring_power = 3
 move_power = 70
 max_speed = 200
-charge_time = 40
+charge_time = 10
 star_value = 10
 score_decay = 0.01
 
-view_radius = 150
 star_view_count = 4
 
 action_vector_list = [[0.0,0.0]]

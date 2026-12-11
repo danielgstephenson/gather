@@ -3,3 +3,6 @@ dist
 public
 release
 __pycache__/
+*.pt
+*.pt.*
+*.log

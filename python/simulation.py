@@ -69,6 +69,7 @@ class Simulation:
         self.force = torch.zeros(shape, dtype=physics_dtype)
         self.kick = torch.zeros(shape, dtype=physics_dtype)
         self.shift = torch.zeros(shape, dtype=physics_dtype)
+        
     def set_game_state(self):
         self.charge = torch.ones(self.world_count, star_count, dtype=physics_dtype) # (worlds, stars)
         self.score = torch.zeros(self.world_count, agent_count, dtype=physics_dtype) # (worlds, agents)
@@ -117,5 +118,5 @@ def step(sim: Simulation):
     sim.shift.zero_()
     sim.observation = observe(sim)
     sim.time += time_step
-    reward = sim.score - score
+    reward = (sim.score - score) / time_step
     record(sim, observation, reward)

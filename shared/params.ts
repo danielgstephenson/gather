@@ -7,6 +7,7 @@ export const starRadius = params.star_radius
 export const rockCount = params.rock_count
 export const agentCount = params.agent_count
 export const starCount = params.star_count
+export const viewRadius = params.view_radius
 
 export const rockColor = 'hsl(0 0% 20%)'
 export const starColor = 'hsl(45, 100%, 40%)'

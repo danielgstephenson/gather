@@ -5,6 +5,7 @@ import json, queue, sys, threading, time
 import torch
 from config import time_step, action_tensor
 from simulation import Blade, Simulation, step
+from reset import reset
 
 def log(*args):
     print(*args, file=sys.stderr)
@@ -53,6 +54,7 @@ def parse_actions(values, slot_of: dict[int, int]) -> dict[int, int] | None:
     return parsed
 
 sim = Simulation(world_count=1)
+reset(sim, torch.ones(1, dtype=torch.bool))
 sim.model.eval()
 load_checkpoint(sim.model, sim.device)
 

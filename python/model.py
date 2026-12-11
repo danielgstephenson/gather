@@ -48,7 +48,8 @@ class BotModel(nn.Module):
         return scores.argmax(dim=-1) # (worlds, agents), the index of the best thrust
 
 checkpoint_dir = os.path.join(os.path.dirname(__file__), 'checkpoints')
-checkpoint_path = os.path.join(checkpoint_dir, 'checkpoint.pt')
+checkpoint_stem = os.path.join(checkpoint_dir, 'checkpoint')
+checkpoint_path = checkpoint_stem + '.pt'
 os.makedirs(checkpoint_dir, exist_ok=True)
 
 def load_checkpoint(model: BotModel, device: torch.device) -> dict[str, Any] | None:
