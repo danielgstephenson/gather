@@ -54,7 +54,7 @@ class Orb(Entity):
 
 class Rock(Orb):
     def __init__(self, sim: Simulation):
-        radius = agent_radius * (2 + 4 * torch.rand(sim.count, dtype=physics_dtype))
+        radius = agent_radius * (2 + 4 * torch.rand(sim.world_count, dtype=physics_dtype))
         super().__init__(sim, radius)
         self.sim.rocks.append(self)
         self.drag = rock_drag

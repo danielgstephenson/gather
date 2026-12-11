@@ -1,20 +1,20 @@
 from __future__ import annotations
 import torch
 from torch import Tensor
-from config import agent_count, brain_size, device, max_speed, physics_dtype, rock_count, star_count, star_radius, time_step, world_radius_max, world_radius_min
+from config import agent_count, device, max_speed, physics_dtype, rock_count, star_count, star_radius, time_step, world_radius_max, world_radius_min
 from model import BotModel
 from orbs import Entity, Orb, Rock, Star, Agent, Blade
-from observe import observe
+from observe import Observation, observe
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn
 from vectors import get_random_vectors, magnitude
-from bot import think, act, record
+from bot import act, record
 
 class Simulation:
-    def __init__(self, count: int, block_size: int = 10):
-        self.count = count
+    def __init__(self, world_count: int, block_size: int = 10):
+        self.world_count = world_count
         self.block_size = block_size
         self.device = device
-        self.time = torch.zeros(self.count,1,dtype=physics_dtype)
+        self.time = torch.zeros(self.world_count,1,dtype=physics_dtype)
         self.entities: list[Entity] = []
         self.orbs: list[Orb] = []
         self.agents: list[Agent] = []
@@ -23,62 +23,88 @@ class Simulation:
         self.stars: list[Star] = []
         self.build()
     def build(self):
+        self.create_orbs()
+        self.label_orbs()
+        self.set_properties()
+        self.setup_collisions()
+        self.place_orbs()
+        self.set_game_state()
+        self.setup_model()
+    def create_orbs(self):
         for _ in range(rock_count): Rock(self)
         for _ in range(star_count): Star(self)
         for _ in range(agent_count): Agent(self)
-        self.charge = torch.ones(self.count, star_count, dtype=physics_dtype) # (c, stars)
-        self.score = torch.zeros(self.count, agent_count, dtype=physics_dtype) # (c, agents)
-        self.brain = torch.randint(0,2,(self.count,agent_count,brain_size),dtype=physics_dtype)  # (c, agents, brain_size)
-        n = len(self.orbs)
-        self.world_radius = torch.empty(self.count, dtype=physics_dtype).uniform_(world_radius_min, world_radius_max) # (c,)
-        spawn_radius = (self.world_radius - star_radius)[:, None, None] # (c, 1, 1)
-        shape = (self.count, n, 2)
-        self.position = get_random_vectors(self.count, n, scale = spawn_radius)
-        self.velocity = get_random_vectors(self.count, n, scale = 0.1 * max_speed)
-        self.force = torch.zeros(shape, dtype=physics_dtype)
-        self.kick = torch.zeros(shape, dtype=physics_dtype)
-        self.shift = torch.zeros(shape, dtype=physics_dtype)
-        self.radius = self.per_world([o.radius for o in self.orbs])
-        self.inv_mass = self.per_world([1 / o.mass for o in self.orbs])
-        self.drag = torch.tensor([o.drag for o in self.orbs], dtype=physics_dtype)
         self.rock_ids = torch.tensor([w.orb_index for w in self.rocks],dtype=torch.long)
         self.agent_ids = torch.tensor([a.orb_index for a in self.agents],dtype=torch.long)
         self.star_ids = torch.tensor([b.orb_index for b in self.stars], dtype=torch.long)
         self.blade_ids = torch.tensor([b.orb_index for b in self.blades], dtype=torch.long)
         self.owner_ids = torch.tensor([b.agent.orb_index for b in self.blades], dtype=torch.long)
-        self.position[:, self.blade_ids] = self.position[:, self.owner_ids]
-        self.velocity[:, self.blade_ids] = 0
-        self.velocity[:, self.agent_ids] = 0
-        self.velocity[:, self.star_ids] = 0
-        mass_factor = self.inv_mass[:, :, None] + self.inv_mass[:, None, :] # (c, n, n)
+    def label_orbs(self):
+        self.is_self = torch.eye(agent_count, dtype=torch.bool) # (agents, agents), an agent does not see itself as another agent
+        self.is_own_blade = self.owner_ids[None, :] == self.agent_ids[:, None] # (agents, blades), each agent's own blade
+    def set_properties(self):
+        self.radius = self.per_world([o.radius for o in self.orbs]) # (worlds, orbs)
+        self.inv_mass = self.per_world([1 / o.mass for o in self.orbs]) # (worlds, orbs)
+        self.drag = torch.tensor([o.drag for o in self.orbs], dtype=physics_dtype) # (orbs,)
+    def setup_collisions(self):
+        n = len(self.orbs)
+        mass_factor = self.inv_mass[:, :, None] + self.inv_mass[:, None, :] # (worlds, orbs, orbs)
         collides = ~torch.eye(n, dtype=torch.bool)
         set_collision(collides, self.agent_ids, self.blade_ids, False)
         set_collision(collides, self.star_ids, torch.arange(n), False)
         set_collision(collides, self.star_ids, self.star_ids, True)
         collides.fill_diagonal_(False)
         self.pair_scale = torch.where(collides, 1 / mass_factor, 0)
-        self.observation = observe(self)
-        self.model = BotModel(self.observation.shape[-1], brain_size)
-        self.pilot = torch.full((self.count, agent_count), -1, dtype=torch.long) # (c, agents), -1 means the bot decides
-        state_size = self.observation.shape[-1] + brain_size
-        self.states = torch.zeros(self.count, agent_count, self.block_size, state_size, dtype=physics_dtype) 
-        self.brains = torch.zeros(self.count, agent_count, self.block_size, brain_size, dtype=physics_dtype) 
-        self.policies = torch.zeros(self.count, agent_count, self.block_size, brain_size, dtype=physics_dtype) 
-        self.rewards = torch.zeros(self.count, agent_count, self.block_size, dtype=physics_dtype)
+    def place_orbs(self):
+        n = len(self.orbs)
+        shape = (self.world_count, n, 2)
+        self.world_radius = torch.empty(self.world_count, dtype=physics_dtype).uniform_(world_radius_min, world_radius_max) # (worlds,)
+        spawn_radius = (self.world_radius - star_radius)[:, None, None] # (worlds, 1, 1)
+        self.position = get_random_vectors(self.world_count, n, scale = spawn_radius)
+        self.velocity = get_random_vectors(self.world_count, n, scale = 0.1 * max_speed)
+        self.position[:, self.blade_ids] = self.position[:, self.owner_ids]
+        self.velocity[:, self.blade_ids] = 0
+        self.velocity[:, self.agent_ids] = 0
+        self.velocity[:, self.star_ids] = 0
+        self.force = torch.zeros(shape, dtype=physics_dtype)
+        self.kick = torch.zeros(shape, dtype=physics_dtype)
+        self.shift = torch.zeros(shape, dtype=physics_dtype)
+    def set_game_state(self):
+        self.charge = torch.ones(self.world_count, star_count, dtype=physics_dtype) # (worlds, stars)
+        self.score = torch.zeros(self.world_count, agent_count, dtype=physics_dtype) # (worlds, agents)
+        self.pilot = torch.full((self.world_count, agent_count), -1, dtype=torch.long) # (worlds, agents), -1 means the bot decides
+    def setup_model(self):
+        self.observation = observe(self) # each field is (worlds, agents, ...)
+        token_sizes = {
+            'own': self.observation.own.shape[-1],
+            'boundary': self.observation.boundary.shape[-1],
+            'stars': self.observation.stars.shape[-1]
+        }
+        self.model = BotModel(token_sizes)
+        self.observations = Observation(
+            own=self.get_buffer(self.observation.own), # (worlds, agents, block, 7)
+            boundary=self.get_buffer(self.observation.boundary), # (worlds, agents, block, 1, 3)
+            stars=self.get_buffer(self.observation.stars) # (worlds, agents, block, star_view_count, 4)
+        )
+        self.rewards = torch.zeros(self.world_count, agent_count, self.block_size, dtype=physics_dtype) # (worlds, agents, block)
         self.cursor = 0
+    def get_buffer(self, value: Tensor) -> Tensor:
+        shape = (self.world_count, agent_count, self.block_size, *value.shape[2:]) # the value's shape, with a block dimension after agents
+        return torch.zeros(shape, dtype=physics_dtype)
     def measure(self):
-        self.vector = self.position.unsqueeze(1) - self.position.unsqueeze(2) # (c, n, n, 2), from i to j
-        self.distance = magnitude(self.vector) # (c, n, n)
-        self.normal = self.vector / self.distance.clamp(min=1e-12).unsqueeze(-1) # (c, n, n, 2)
+        self.vector = self.position.unsqueeze(1) - self.position.unsqueeze(2) # (worlds, orbs, orbs, 2), from i to j
+        self.distance = magnitude(self.vector) # (worlds, orbs, orbs)
+        self.normal = self.vector / self.distance.clamp(min=1e-12).unsqueeze(-1) # (worlds, orbs, orbs, 2)
         self.overlap = self.radius[:, :, None] + self.radius[:, None, :] - self.distance
     def per_world(self, values: list) -> Tensor:
-        columns = [torch.as_tensor(v, dtype=physics_dtype, device=device).expand(self.count) for v in values]
-        return torch.stack(columns, dim=1) # (c, n)
-
+        columns = [torch.as_tensor(v, dtype=physics_dtype, device=device).expand(self.world_count) for v in values]
+        return torch.stack(columns, dim=1) # (worlds, n)
 
 def step(sim: Simulation):
-    state, brain, policy = think(sim)
-    act(sim)
+    observation = sim.observation
+    score = sim.score.clone() # (worlds, agents), before the step
+    action = sim.model.think(sim.observation) 
+    act(sim, action)
     sim.measure()
     collide(sim)
     charge(sim)
@@ -91,4 +117,5 @@ def step(sim: Simulation):
     sim.shift.zero_()
     sim.observation = observe(sim)
     sim.time += time_step
-    record(sim, state, brain, policy)
+    reward = sim.score - score
+    record(sim, observation, reward)

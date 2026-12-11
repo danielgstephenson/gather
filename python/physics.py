@@ -58,7 +58,7 @@ def respawn(sim: Simulation):
     hit = hit & ~own
     dead = hit.any(dim=1) # (c, agents)
     sim.score = torch.where(dead, 0, sim.score)
-    spawn = get_random_vectors(sim.count, len(sim.agents), scale = (sim.world_radius - star_radius)[:, None, None]) # (c, agents, 2)
+    spawn = get_random_vectors(sim.world_count, len(sim.agents), scale = (sim.world_radius - star_radius)[:, None, None]) # (c, agents, 2)
     owner = own.long().argmax(dim=1) # (blades,), which agent each blade belongs to
     agent_mask = dead.unsqueeze(-1) # (c, agents, 1)
     blade_mask = dead[:, owner].unsqueeze(-1) # (c, blades, 1)

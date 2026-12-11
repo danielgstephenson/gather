@@ -31,10 +31,12 @@ rock_drag = 0.5
 spring_power = 3
 move_power = 70
 max_speed = 200
-charge_time = 20
+charge_time = 40
 star_value = 10
 score_decay = 0.01
-brain_size = 64
+
+view_radius = 150
+star_view_count = 4
 
 action_vector_list = [[0.0,0.0]]
 for i in range(8):
