@@ -39,6 +39,9 @@ charge_time = 10
 star_value = 10
 score_decay = 0.01
 
+observer_size = 7 # velocity 2, score 1, blade position 2, blade velocity 2
+star_token_size = 4 # offset 2, charge 1, seen 1
+boundary_token_size = 3 # offset 2, seen 1
 star_view_count = 4
 
 action_vector_list = [[0.0,0.0]]

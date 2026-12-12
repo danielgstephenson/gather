@@ -12,9 +12,9 @@ def set_collision(collides: Tensor, ids_a: Tensor, ids_b: Tensor, value: bool):
     collides[ids_b[:, None], ids_a[None, :]] = value
 
 def collide_boundary(sim: Simulation):
-    distance = magnitude(sim.position, keepdim=True) # (c, n, 1)
+    distance = magnitude(sim.position, keepdim=True) # (worlds, orbs, 1)
     normal = sim.position / distance.clamp(min=1e-12) # outward
-    overlap = distance + sim.radius[:, :, None] - sim.world_radius[:, None, None] # (c, n, 1)
+    overlap = distance + sim.radius[:, :, None] - sim.world_radius[:, None, None] # (worlds, orbs, 1)
     outward_speed = (sim.velocity * normal).sum(-1, keepdim=True).clamp(min=0)
     hit = overlap > 0
     sim.kick -= torch.where(hit, 2 * outward_speed * normal, 0)
@@ -24,7 +24,7 @@ def collide(sim: Simulation):
     collide_boundary(sim)
     relative_velocity = sim.velocity.unsqueeze(2) - sim.velocity.unsqueeze(1)
     impact_speed = (relative_velocity * sim.normal).sum(-1).clamp(min=0)
-    scale = torch.where(sim.overlap > 0, sim.pair_scale, 0) # (c, n, n)
+    scale = torch.where(sim.overlap > 0, sim.pair_scale, 0) # (worlds, orbs, orbs)
     impulse = 2 * (impact_speed * scale).unsqueeze(-1) * sim.normal # on j, from i
     shift = (sim.overlap * scale).unsqueeze(-1) * sim.normal
     sim.kick += sim.inv_mass[:, :, None] * impulse.sum(dim=1)
@@ -42,26 +42,26 @@ def drift(sim: Simulation):
     sim.force[:, sim.rock_ids, :] += drift_force
 
 def charge(sim: Simulation):
-    agent_overlap = sim.overlap[:, sim.star_ids[:, None], sim.agent_ids[None, :]] > 0 # (c, stars, agents)
-    blade_overlap = sim.overlap[:, sim.star_ids[:, None], sim.blade_ids[None, :]] > 0 # (c, stars, agents)
+    agent_overlap = sim.overlap[:, sim.star_ids[:, None], sim.agent_ids[None, :]] > 0 # (worlds, stars, agents)
+    blade_overlap = sim.overlap[:, sim.star_ids[:, None], sim.blade_ids[None, :]] > 0 # (worlds, stars, blades)
     overlap = agent_overlap | blade_overlap
     full = sim.charge >= 1
-    drained = overlap.any(dim=2) & full # (c, stars)
-    collected = overlap.sum(dim=2) == 1 # (c, stars)
-    award = overlap & (full & collected).unsqueeze(2) # (c, stars, agents)
-    sim.score += star_value * award.sum(dim=1) - score_decay * time_step * sim.score # (c, agents)
+    drained = overlap.any(dim=2) & full # (worlds, stars)
+    collected = overlap.sum(dim=2) == 1 # (worlds, stars)
+    award = overlap & (full & collected).unsqueeze(2) # (worlds, stars, agents)
+    sim.score += star_value * award.sum(dim=1) - score_decay * time_step * sim.score # (worlds, agents)
     sim.charge = torch.where(drained, 0, sim.charge + time_step / charge_time).clamp(max=1)
 
 def respawn(sim: Simulation):
-    hit = sim.overlap[:, sim.blade_ids[:, None], sim.agent_ids[None, :]] > 0 # (c, blades, agents)
-    own = sim.owner_ids[:, None] == sim.agent_ids[None, :] # (blades, agents)
-    hit = hit & ~own
+    hit = sim.overlap[:, sim.blade_ids[:, None], sim.agent_ids[None, :]] > 0 # (worlds, blades, agents)
+    is_owner = sim.owner_ids[:, None] == sim.agent_ids[None, :] # (blades, agents)
+    hit = hit & ~is_owner
     dead = hit.any(dim=1) # (c, agents)
     sim.score = torch.where(dead, 0, sim.score)
-    spawn = get_random_vectors(sim.world_count, len(sim.agents), scale = (sim.world_radius - star_radius)[:, None, None]) # (c, agents, 2)
-    owner = own.long().argmax(dim=1) # (blades,), which agent each blade belongs to
-    agent_mask = dead.unsqueeze(-1) # (c, agents, 1)
-    blade_mask = dead[:, owner].unsqueeze(-1) # (c, blades, 1)
+    spawn = get_random_vectors(sim.world_count, len(sim.agents), scale = (sim.world_radius - star_radius)[:, None, None]) # (worlds, agents, 2)
+    owner = is_owner.long().argmax(dim=1) # (blades,), which agent each blade belongs to
+    agent_mask = dead.unsqueeze(-1) # (worlds, agents, 1)
+    blade_mask = dead[:, owner].unsqueeze(-1) # (worlds, blades, 1)
     sim.position[:, sim.agent_ids] = torch.where(agent_mask, spawn, sim.position[:, sim.agent_ids])
     sim.velocity[:, sim.agent_ids] = torch.where(agent_mask, 0, sim.velocity[:, sim.agent_ids])
     sim.position[:, sim.blade_ids] = torch.where(blade_mask, spawn[:, owner], sim.position[:, sim.blade_ids])

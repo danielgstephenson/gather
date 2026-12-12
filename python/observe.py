@@ -7,10 +7,10 @@ from vectors import magnitude
 if TYPE_CHECKING:
     from simulation import Simulation
 
-class Observation(NamedTuple):
-    own: Tensor # (worlds, agents, 7)
-    boundary: Tensor # (worlds, agents, 1, 3)
-    stars: Tensor # (worlds, agents, k, 4)
+class Archive(NamedTuple):
+    observer: Tensor # (... , observer_size)
+    boundary: Tensor # (... , 1, boundary_token_size)
+    stars: Tensor # (..., star_view_count, star_token_size)
 
 def get_star_tokens(sim: Simulation) -> Tensor:
     position = sim.position[:, sim.star_ids] # (worlds, stars, 2), absolute
@@ -29,7 +29,7 @@ def view_stars(sim: Simulation, star_tokens: Tensor, k: int) -> Tensor:
     tokens = tokens * tokens[..., -1:] # all zero when out of view
     return tokens[:, :, :k, :] # (worlds, agents, k, 4), the nearest k
 
-def get_own(sim: Simulation) -> Tensor:
+def get_observer(sim: Simulation) -> Tensor:
     own_position = sim.position[:, sim.agent_ids] # (worlds, agents, 2)
     velocity = sim.velocity[:, sim.agent_ids] / max_speed # (worlds, agents, 2)
     score = sim.score[:, :, None] / 200 # (worlds, agents, 1)
@@ -47,9 +47,9 @@ def get_boundary(sim: Simulation) -> Tensor:
     token = torch.cat([offset / view_radius, seen], dim=-1) * seen # (worlds, agents, 3), all zero when out of view
     return token[:, :, None, :] # (worlds, agents, 1, 3), one token
 
-def observe(sim: Simulation) -> Observation:
-    return Observation(
-        own=get_own(sim),
+def observe(sim: Simulation) -> Archive:
+    return Archive(
+        observer=get_observer(sim),
         boundary=get_boundary(sim),
         stars=view_stars(sim, get_star_tokens(sim), star_view_count)
     )

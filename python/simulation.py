@@ -1,13 +1,18 @@
 from __future__ import annotations
 import torch
 from torch import Tensor
-from config import agent_count, device, max_speed, physics_dtype, rock_count, star_count, star_radius, time_step, world_radius_max, world_radius_min
+from config import agent_count, device, max_speed, physics_dtype, rock_count, star_count, \
+    star_radius, time_step, world_radius_max, world_radius_min, \
+    observer_size, star_token_size, boundary_token_size
 from model import BotModel
 from orbs import Entity, Orb, Rock, Star, Agent, Blade
-from observe import Observation, observe
+from observe import Archive, observe
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn
 from vectors import get_random_vectors, magnitude
 from bot import act, record
+
+# Names are singular when indexed only by world and orb, and plural or collective when they also span time.
+# Plural for lists of indices like agent_ids, star_ids, blade_ids.
 
 class Simulation:
     def __init__(self, world_count: int, block_size: int = 10):
@@ -69,25 +74,21 @@ class Simulation:
         self.force = torch.zeros(shape, dtype=physics_dtype)
         self.kick = torch.zeros(shape, dtype=physics_dtype)
         self.shift = torch.zeros(shape, dtype=physics_dtype)
-        
     def set_game_state(self):
         self.charge = torch.ones(self.world_count, star_count, dtype=physics_dtype) # (worlds, stars)
         self.score = torch.zeros(self.world_count, agent_count, dtype=physics_dtype) # (worlds, agents)
         self.pilot = torch.full((self.world_count, agent_count), -1, dtype=torch.long) # (worlds, agents), -1 means the bot decides
     def setup_model(self):
         self.observation = observe(self) # each field is (worlds, agents, ...)
-        token_sizes = {
-            'own': self.observation.own.shape[-1],
-            'boundary': self.observation.boundary.shape[-1],
-            'stars': self.observation.stars.shape[-1]
-        }
-        self.model = BotModel(token_sizes)
-        self.observations = Observation(
-            own=self.get_buffer(self.observation.own), # (worlds, agents, block, 7)
-            boundary=self.get_buffer(self.observation.boundary), # (worlds, agents, block, 1, 3)
-            stars=self.get_buffer(self.observation.stars) # (worlds, agents, block, star_view_count, 4)
+        sizes = (self.observation.observer.shape[-1], self.observation.stars.shape[-1], self.observation.boundary.shape[-1])
+        assert sizes == (observer_size, star_token_size, boundary_token_size), sizes # config must agree with what observe produces
+        self.model = BotModel()
+        self.archive = Archive(
+            observer=self.get_buffer(self.observation.observer), # (worlds, agents, block_size, 7)
+            boundary=self.get_buffer(self.observation.boundary), # (worlds, agents, block_size, 1, 3)
+            stars=self.get_buffer(self.observation.stars) # (worlds, agents, block_size, star_view_count, 4)
         )
-        self.rewards = torch.zeros(self.world_count, agent_count, self.block_size, dtype=physics_dtype) # (worlds, agents, block)
+        self.rewards = torch.zeros(self.world_count, agent_count, self.block_size, dtype=physics_dtype) # (worlds, agents, block_size)
         self.cursor = 0
     def get_buffer(self, value: Tensor) -> Tensor:
         shape = (self.world_count, agent_count, self.block_size, *value.shape[2:]) # the value's shape, with a block dimension after agents
@@ -104,7 +105,7 @@ class Simulation:
 def step(sim: Simulation):
     observation = sim.observation
     score = sim.score.clone() # (worlds, agents), before the step
-    action = sim.model.think(sim.observation) 
+    action = sim.model.think(sim.observation)
     act(sim, action)
     sim.measure()
     collide(sim)
