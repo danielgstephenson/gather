@@ -58,4 +58,5 @@ def reset(sim: Simulation, chosen: Tensor):
     score = max_score * torch.rand_like(sim.score) # (worlds, agents)
     sim.charge = torch.where(world, charge, sim.charge)
     sim.score = torch.where(world, score, sim.score)
+    sim.memory.hidden[chosen] = True
     sim.observation = observe(sim)

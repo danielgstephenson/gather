@@ -38,7 +38,9 @@ def get_tail_values() -> Tensor:
             tail = Archive(
                 observer=sim.archive.observer[worlds, :, horizon::stride], # what each agent saw at the end of its window
                 boundary=sim.archive.boundary[worlds, :, horizon::stride],
-                stars=sim.archive.stars[worlds, :, horizon::stride]
+                stars=sim.archive.stars[worlds, :, horizon::stride],
+                position=sim.archive.position[worlds, :, horizon::stride],
+                time=sim.archive.time[worlds, :, horizon::stride],
             )
             values.append(target_model.value(tail))
     return torch.cat(values) # (worlds, agents, windows)
@@ -85,9 +87,11 @@ def get_samples(buffer: Tensor, window_count: int) -> Tensor:
 def train_on_block() -> float:
     window_count = sim.block_size - horizon # total windows that fit in the block
     samples = Archive(
-        observer=get_samples(sim.archive.observer, window_count), # (samples, 7)
-        boundary=get_samples(sim.archive.boundary, window_count), # (samples, 1, 3)
-        stars=get_samples(sim.archive.stars, window_count) # (samples, star_view_count, 4)
+        observer=get_samples(sim.archive.observer, window_count), 
+        boundary=get_samples(sim.archive.boundary, window_count),
+        stars=get_samples(sim.archive.stars, window_count),
+        position=get_samples(sim.archive.position, window_count),
+        time=get_samples(sim.archive.time, window_count)
     )
     samples = rotate_archive(samples)
     targets = get_targets().flatten() # (samples,), already strided
@@ -95,9 +99,11 @@ def train_on_block() -> float:
     batches = torch.randperm(targets.shape[0]).split(batch_size)
     for batch in batches:
         batch_archive = Archive(
-            observer=samples.observer[batch], # (batch_size, 7)
-            boundary=samples.boundary[batch], # (batch_size, 1, 3)
-            stars=samples.stars[batch] # (batch_size, star_view_count, 4)
+            observer=samples.observer[batch],
+            boundary=samples.boundary[batch],
+            stars=samples.stars[batch],
+            position=samples.position[batch],
+            time=samples.time[batch],
         )
         loss = get_loss(model, batch_archive, targets[batch])
         opt.zero_grad()

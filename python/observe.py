@@ -2,22 +2,24 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple
 import torch
 from torch import Tensor
-from config import max_speed, physics_dtype, view_radius, star_view_count
+from config import max_speed, physics_dtype, view_radius, star_view_count, agent_count
 from vectors import magnitude
 if TYPE_CHECKING:
     from simulation import Simulation
 
 class Archive(NamedTuple):
-    observer: Tensor # (... , observer_size)
-    boundary: Tensor # (... , 1, boundary_token_size)
+    observer: Tensor # (..., observer_size)
+    boundary: Tensor # (..., 1, boundary_token_size)
     stars: Tensor # (..., star_view_count, star_token_size)
+    position: Tensor # (..., 2), where the observer was, absolute; the model only ever uses differences
+    time: Tensor # (..., 1), when the observation was taken
 
 def get_star_tokens(sim: Simulation) -> Tensor:
     position = sim.position[:, sim.star_ids] # (worlds, stars, 2), absolute
     charge = sim.charge[:, :, None] # (worlds, stars, 1)
     return torch.cat([position, charge], dim=-1) # (worlds, stars, 3)
 
-def view_stars(sim: Simulation, star_tokens: Tensor, k: int) -> Tensor:
+def near_stars(sim: Simulation, star_tokens: Tensor, k: int) -> Tensor:
     own_position = sim.position[:, sim.agent_ids] # (worlds, agents, 2)
     offset = star_tokens[:, None, :, :2] - own_position[:, :, None, :] # (worlds, agents, stars, 2)
     charge = star_tokens[:, None, :, 2:].expand(-1, len(sim.agents), -1, -1) # (worlds, agents, stars, 1)
@@ -51,5 +53,7 @@ def observe(sim: Simulation) -> Archive:
     return Archive(
         observer=get_observer(sim),
         boundary=get_boundary(sim),
-        stars=view_stars(sim, get_star_tokens(sim), star_view_count)
+        stars=near_stars(sim, get_star_tokens(sim), star_view_count),
+        position=sim.position[:, sim.agent_ids, :],
+        time=sim.time[:, None, :].expand(-1, agent_count, -1).clone()
     )

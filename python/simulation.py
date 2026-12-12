@@ -8,6 +8,7 @@ from model import BotModel
 from orbs import Entity, Orb, Rock, Star, Agent, Blade
 from observe import Archive, observe
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn
+from remember import get_empty_memory, remember
 from vectors import get_random_vectors, magnitude
 from bot import act, record
 
@@ -86,10 +87,14 @@ class Simulation:
         self.archive = Archive(
             observer=self.get_buffer(self.observation.observer), # (worlds, agents, block_size, 7)
             boundary=self.get_buffer(self.observation.boundary), # (worlds, agents, block_size, 1, 3)
-            stars=self.get_buffer(self.observation.stars) # (worlds, agents, block_size, star_view_count, 4)
+            stars=self.get_buffer(self.observation.stars), # (worlds, agents, block_size, star_view_count, 4)
+            position=self.get_buffer(self.observation.position), # (worlds, agents, block_size, 2)
+            time=self.get_buffer(self.observation.time) # (worlds, agents, block_size, 1)
         )
         self.rewards = torch.zeros(self.world_count, agent_count, self.block_size, dtype=physics_dtype) # (worlds, agents, block_size)
         self.cursor = 0
+        self.step_count = 0 # steps taken since the simulation was built
+        self.memory = get_empty_memory(self)
     def get_buffer(self, value: Tensor) -> Tensor:
         shape = (self.world_count, agent_count, self.block_size, *value.shape[2:]) # the value's shape, with a block dimension after agents
         return torch.zeros(shape, dtype=physics_dtype)
@@ -106,6 +111,7 @@ def step(sim: Simulation):
     observation = sim.observation
     score = sim.score.clone() # (worlds, agents), before the step
     action = sim.model.think(sim.observation)
+    remember(sim)
     act(sim, action)
     sim.measure()
     collide(sim)
@@ -117,7 +123,8 @@ def step(sim: Simulation):
     sim.force.zero_()
     sim.kick.zero_()
     sim.shift.zero_()
-    sim.observation = observe(sim)
     sim.time += time_step
+    sim.step_count += 1
+    sim.observation = observe(sim)
     reward = (sim.score - score) / time_step
     record(sim, observation, reward)

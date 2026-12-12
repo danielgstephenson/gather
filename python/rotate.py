@@ -22,4 +22,11 @@ def rotate_archive(archive: Archive) -> Archive:
     boundary[..., 0:2] = rotate(boundary[..., 0:2], angle[:, None]) # (samples, 1, 2)
     stars = archive.stars.clone()
     stars[..., 0:2] = rotate(stars[..., 0:2], angle[:, None]) # (samples, star_view_count, 2)
-    return Archive(observer=observer, boundary=boundary, stars=stars)
+    position = rotate(archive.position, angle)
+    return Archive(
+        observer=observer, 
+        boundary=boundary, 
+        stars=stars,
+        position=position,
+        time=archive.time,
+    )
