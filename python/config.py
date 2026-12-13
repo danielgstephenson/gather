@@ -44,6 +44,17 @@ star_token_size = 4 # offset 2, charge 1, seen 1
 boundary_token_size = 3 # offset 2, seen 1
 star_view_count = 4
 
+world_count = 4000 # the number of worlds per simulation
+block_size = 50 # the number of simulation steps per block
+block_count = 60 # the number of blocks before a world is reset
+epoch_size = 10 # the number of blocks per epoch, after which the log and the checkpoint are written
+stride = 5 # the number of simulation steps between samples
+
+horizon_start = 0.1 # the expected horizon when training begins (in seconds)
+horizon_max = 32.0 # the expected horizon the curriculum ends at (in seconds)
+horizon_growth = 1.02 # the factor by which the expected horizon grows each epoch
+
+batch_size = 8000 # the number of samples per batch
 memory_size = 256 # memories each agent can hold
 memory_stride = 25 # steps between memories, half a second
 summary_width = 16 # number of memories pooled into one summary

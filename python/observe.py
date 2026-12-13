@@ -4,6 +4,7 @@ import torch
 from torch import Tensor
 from config import max_speed, physics_dtype, view_radius, star_view_count, agent_count
 from vectors import magnitude
+from rotate import rotate_archive
 if TYPE_CHECKING:
     from simulation import Simulation
 
