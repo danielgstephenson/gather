@@ -3,14 +3,14 @@ import torch
 from torch import Tensor
 from config import agent_count, device, max_speed, physics_dtype, rock_count, star_count, \
     star_radius, time_step, world_radius_max, world_radius_min, \
-    observer_size, star_token_size, boundary_token_size
+    observer_size, star_token_size, boundary_token_size, action_count
 from model import BotModel
 from orbs import Entity, Orb, Rock, Star, Agent, Blade
 from observe import Archive, observe
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn
 from remember import get_empty_memory, remember
 from vectors import get_random_vectors, magnitude
-from bot import act, record
+from bot import act
 
 # Names are singular when indexed only by world and orb, and plural or collective when they also span time.
 # Plural for lists of indices like agent_ids, star_ids, blade_ids.
@@ -21,12 +21,15 @@ class Simulation:
         self.block_size = block_size
         self.device = device
         self.time = torch.zeros(self.world_count,1,dtype=physics_dtype)
+        self.angle = torch.zeros(self.world_count, dtype=physics_dtype) # how each world is turned in training
         self.entities: list[Entity] = []
         self.orbs: list[Orb] = []
         self.agents: list[Agent] = []
         self.blades: list[Blade] = []
         self.rocks: list[Rock] = []
         self.stars: list[Star] = []
+        self.noise = 0.2 # share of random bot actions
+        self.hold = 50 # steps a random action is held, one second
         self.build()
     def build(self):
         self.create_orbs()
@@ -79,6 +82,8 @@ class Simulation:
         self.charge = torch.ones(self.world_count, star_count, dtype=physics_dtype) # (worlds, stars)
         self.score = torch.zeros(self.world_count, agent_count, dtype=physics_dtype) # (worlds, agents)
         self.pilot = torch.full((self.world_count, agent_count), -1, dtype=torch.long) # (worlds, agents), -1 means the bot decides
+        self.wander = torch.zeros(self.world_count, agent_count, dtype=torch.bool) # (worlds, agents)
+        self.random_action = torch.randint(0, action_count, self.wander.shape)
     def setup_model(self):
         self.observation = observe(self) # each field is (worlds, agents, ...)
         sizes = (self.observation.observer.shape[-1], self.observation.stars.shape[-1], self.observation.boundary.shape[-1])
@@ -91,7 +96,8 @@ class Simulation:
             position=self.get_buffer(self.observation.position), # (worlds, agents, block_size, 2)
             time=self.get_buffer(self.observation.time) # (worlds, agents, block_size, 1)
         )
-        self.rewards = torch.zeros(self.world_count, agent_count, self.block_size, dtype=physics_dtype) # (worlds, agents, block_size)
+        self.rewards = torch.zeros(self.world_count, agent_count, self.block_size, dtype=physics_dtype) # the reward at each step
+        self.values = torch.zeros(self.world_count, agent_count, self.block_size, dtype=physics_dtype) # the acting model's value at each step
         self.cursor = 0
         self.step_count = 0 # steps taken since the simulation was built
         self.memory = get_empty_memory(self)
@@ -107,10 +113,17 @@ class Simulation:
         columns = [torch.as_tensor(v, dtype=physics_dtype, device=device).expand(self.world_count) for v in values]
         return torch.stack(columns, dim=1) # (worlds, n)
 
+def record(sim: Simulation, observation: Archive, reward: Tensor, value: Tensor):
+    for buffer, field in zip(sim.archive, observation):
+        buffer[:, :, sim.cursor] = field
+    sim.rewards[:, :, sim.cursor] = reward # (worlds, agents), the change in score over the step
+    sim.values[:, :, sim.cursor] = value # (worlds, agents), the value the action was chosen under
+    sim.cursor = (sim.cursor + 1) % sim.block_size
+
 def step(sim: Simulation):
     observation = sim.observation
     score = sim.score.clone() # (worlds, agents), before the step
-    action = sim.model.think(sim.observation)
+    action, value = sim.model.think(sim.observation)
     remember(sim)
     act(sim, action)
     sim.measure()
@@ -127,4 +140,4 @@ def step(sim: Simulation):
     sim.step_count += 1
     sim.observation = observe(sim)
     reward = (sim.score - score) / time_step
-    record(sim, observation, reward)
+    record(sim, observation, reward, value)

@@ -12,8 +12,7 @@ def rotate(vectors: Tensor, angle: Tensor) -> Tensor:
 # nothing fills the data with eastward samples, the value is fitted to them, and the habit persists.
 # Turning each world by a random angle turns the bot's habits too, which spreads any such tilt
 # evenly around the compass. For a bot with no directional habit this changes nothing.
-def rotate_archive(archive: Archive) -> Archive:
-    angle = 2 * torch.pi * torch.rand(archive.observer.shape[0]) # (samples,), one random rotation per sample
+def rotate_archive(archive: Archive, angle: Tensor) -> Archive:
     observer = archive.observer.clone()
     observer[:, 0:2] = rotate(observer[:, 0:2], angle) # observer velocity
     observer[:, 3:5] = rotate(observer[:, 3:5], angle) # blade position

@@ -59,4 +59,6 @@ def reset(sim: Simulation, chosen: Tensor):
     sim.charge = torch.where(world, charge, sim.charge)
     sim.score = torch.where(world, score, sim.score)
     sim.memory.hidden[chosen] = True
+    angle = 2 * torch.pi * torch.rand(sim.world_count)
+    sim.angle = torch.where(chosen, angle, sim.angle)
     sim.observation = observe(sim)

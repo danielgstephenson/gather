@@ -44,8 +44,9 @@ star_token_size = 4 # offset 2, charge 1, seen 1
 boundary_token_size = 3 # offset 2, seen 1
 star_view_count = 4
 
-memory_size = 240 # memories each agent can hold
+memory_size = 256 # memories each agent can hold
 memory_stride = 25 # steps between memories, half a second
+summary_width = 16 # number of memories pooled into one summary
 
 action_vector_list = [[0.0,0.0]]
 for i in range(8):

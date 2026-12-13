@@ -56,6 +56,7 @@ def parse_actions(values, slot_of: dict[int, int]) -> dict[int, int] | None:
 sim = Simulation(world_count=1)
 reset(sim, torch.ones(1, dtype=torch.bool))
 sim.model.eval()
+sim.noise = 0.2
 load_checkpoint(sim.model, sim.device)
 
 def main():

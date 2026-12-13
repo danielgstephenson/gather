@@ -5,7 +5,6 @@ import copy
 from pathlib import Path
 from torch import Tensor
 from typing import Any
-from config import action_count
 from model import BotModel, checkpoint_path, checkpoint_stem, load_checkpoint
 from observe import Archive
 from rotate import rotate_archive
@@ -17,39 +16,26 @@ log_file = open(log_path, 'a', buffering=1) # append, so the record survives res
 def log(message: str):
     log_file.write(message + '\n')
 
-world_count = 4000
-batch_size = 2000
-block_size = 3000
-horizon = 800
-game_blocks = 1
+world_count = 4000 # the number of worlds per simulation
+block_size = 3000 # the number of steps per block
+block_count = 1 # the number of blocks before a world is reset
+refresh_epochs = 5 # the number of epochs before the target model is refreshed
+stride = 5 # the number of steps between window starts
+horizon = 800 # the number of steps per window
+batch_size = 2000 # the number of samples per batch
+
 epoch = 0
-stride = 5
-refresh_epochs = 5
 
 sim = Simulation(world_count,block_size)
 target_model = sim.model # acts in the simulation and values the tail, refreshed every few epochs
 model = copy.deepcopy(target_model) # the model being trained
 opt = torch.optim.AdamW(model.parameters(), lr=3e-4)
 
-def get_tail_values() -> Tensor:
-    values = []
-    with torch.no_grad():
-        for worlds in torch.arange(sim.world_count).split(100): # a few worlds at a time, to limit memory
-            tail = Archive(
-                observer=sim.archive.observer[worlds, :, horizon::stride], # what each agent saw at the end of its window
-                boundary=sim.archive.boundary[worlds, :, horizon::stride],
-                stars=sim.archive.stars[worlds, :, horizon::stride],
-                position=sim.archive.position[worlds, :, horizon::stride],
-                time=sim.archive.time[worlds, :, horizon::stride],
-            )
-            values.append(target_model.value(tail))
-    return torch.cat(values) # (worlds, agents, windows)
+p = max(0, min(1, 1/800))
 
-expected_horizon = 800
-p = max(0, min(1, 1/expected_horizon))
 def get_targets() -> Tensor:
     window_count = sim.block_size - horizon # total windows that fit in the block
-    target = get_tail_values() # (worlds, agents, windows), bootstrap on the value for the tail
+    target = sim.values[:, :, horizon::stride].clone() # (worlds, agents, windows), bootstrap on the value at the end of each window
     for j in reversed(range(horizon)):
         target = p * sim.rewards[:, :, j:j + window_count:stride] + (1 - p) * target
     return target # (worlds, agents, windows), the discounted gain in score, for every stride-th window
@@ -87,15 +73,16 @@ def get_samples(buffer: Tensor, window_count: int) -> Tensor:
 def train_on_block() -> float:
     window_count = sim.block_size - horizon # total windows that fit in the block
     samples = Archive(
-        observer=get_samples(sim.archive.observer, window_count), 
+        observer=get_samples(sim.archive.observer, window_count),
         boundary=get_samples(sim.archive.boundary, window_count),
         stars=get_samples(sim.archive.stars, window_count),
         position=get_samples(sim.archive.position, window_count),
-        time=get_samples(sim.archive.time, window_count)
+        time=get_samples(sim.archive.time, window_count),
     )
-    samples = rotate_archive(samples)
+    block_angle = sim.angle[:, None, None].expand(sim.archive.time.shape[:3]) # (worlds, agents, block_size)
+    samples = rotate_archive(samples, get_samples(block_angle, window_count))
     targets = get_targets().flatten() # (samples,), already strided
-    total = 0.0
+    total_loss = 0.0
     batches = torch.randperm(targets.shape[0]).split(batch_size)
     for batch in batches:
         batch_archive = Archive(
@@ -109,31 +96,23 @@ def train_on_block() -> float:
         opt.zero_grad()
         loss.backward()
         opt.step()
-        total += loss.item()
-    loss = total / len(batches)
+        total_loss += loss.item()
+    loss = total_loss / len(batches)
     r2 = 1 - loss / targets.var().item() # share of the targets' variance that the value explains
     return r2
 
-explore_share = 0.2 # share of holds in which a random action replaces the bot's
-hold = 50 # steps a random action is held, one second
-def explore():
-    random_action = torch.randint(0, action_count, sim.pilot.shape) # (worlds, agents)
-    tremble = torch.rand(sim.pilot.shape) < explore_share # (worlds, agents)
-    sim.pilot = torch.where(tremble, random_action, -1) # -1 means the bot decides
-
 reset(sim, torch.ones(sim.world_count, dtype=torch.bool))
-log(f'start at epoch {epoch} | worlds: {world_count}, explore_share: {explore_share}, hold: {hold}, refresh_epochs: {refresh_epochs}')
+log(f'start at epoch {epoch} | worlds: {world_count}, noise: {sim.noise},  hold: {sim.hold}, refresh_epochs: {refresh_epochs}')
 
 print('Training...')
-world_age = torch.randint(0, game_blocks, (sim.world_count,)) # (worlds,)
+world_age = torch.randint(0, block_count, (sim.world_count,)) # (worlds,)
 try:
     while True:
-        if sim.cursor % hold == 0: explore()
         step(sim)
         if sim.cursor == 0:
             r2 = train_on_block()
             world_age += 1
-            done = world_age >= game_blocks # (worlds,)
+            done = world_age >= block_count # (worlds,)
             full_share = (sim.charge >= 1).float().mean().item()
             reset(sim, done)
             world_age[done] = 0
