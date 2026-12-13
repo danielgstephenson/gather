@@ -22,12 +22,10 @@ def get_empty_memory(sim: Simulation) -> Memory:
         hidden=torch.ones(shape, dtype=torch.bool) # nothing is remembered yet
     )
 
-def remember(sim: Simulation):
+def remember(sim: Simulation, snapshot: Tensor): # snapshot is (worlds * agents, embed_size), what think made of the current observation
     if sim.step_count % memory_stride != 0:
         return
     slot = (sim.step_count // memory_stride) % memory_size # once every slot is used, the oldest is overwritten
-    with torch.no_grad():
-        snapshot = sim.model.encode(sim.observation) # (worlds * agents, embed_size)
     sim.memory.vector[:, :, slot] = snapshot.reshape(sim.world_count, agent_count, -1) # (worlds, agents, embed_size)
     sim.memory.position[:, :, slot] = sim.observation.position
     sim.memory.time[:, :, slot] = sim.observation.time

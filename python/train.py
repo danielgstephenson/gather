@@ -1,4 +1,5 @@
 import os
+import time
 import torch
 import shutil
 import copy
@@ -6,8 +7,8 @@ from pathlib import Path
 from torch import Tensor
 from typing import Any
 from config import world_count, block_size, stride, batch_size, block_count, epoch_size, time_step, \
-    horizon_start, horizon_max, horizon_growth
-from model import BotModel, checkpoint_path, checkpoint_stem, load_checkpoint
+    horizon_start, horizon_max, horizon_growth, burn_in, epoch_count
+from model import Bot, checkpoint_path, checkpoint_stem, load_checkpoint
 from observe import Archive
 from rotate import rotate_archive
 from simulation import Simulation, step
@@ -60,7 +61,7 @@ def get_targets() -> Tensor:
         targets[:, :, j] = target
     return targets[:, :, ::stride] # (worlds, agents, samples), the discounted gain in score from every stride-th step
 
-def get_loss(model: BotModel, archive: Archive, target: Tensor) -> Tensor:
+def get_loss(model: Bot, archive: Archive, target: Tensor) -> Tensor:
     return (target - model.value(archive)).square().mean()
 
 def get_samples(buffer: Tensor) -> Tensor:
@@ -100,31 +101,41 @@ reset(sim, torch.ones(sim.world_count, dtype=torch.bool))
 log(f'start at epoch {epoch} | worlds: {world_count}, noise: {sim.noise}, hold: {sim.hold}, horizon: {horizon:.4f}')
 
 print('Training...')
-world_age = torch.randint(0, block_count, (sim.world_count,)) # (worlds,), blocks played since each world was reset, staggered so that resets are spread out
+world_age = torch.randint(0, block_count, (sim.world_count,)) # blocks since each world was reset (staggered)
 block = 0 # blocks played in the current epoch
 net_total = 0.0
 r2_total = 0.0
+train_seconds = 0.0 # time spent on updates in the current epoch
+epoch_start = time.perf_counter()
 try:
     while True:
         step(sim)
         if sim.cursor == 0:
+            train_start = time.perf_counter() 
             r2_total += train_on_block()
+            train_seconds += time.perf_counter() - train_start 
             net_total += sim.rewards.mean().item() # points per second over the block
             world_age += 1
-            done = world_age >= block_count # (worlds,)
+            done = world_age >= block_count
             full_share = (sim.charge >= 1).float().mean().item()
             reset(sim, done)
             world_age[done] = 0
             block += 1
             if block == epoch_size:
                 epoch += 1
-                log(f"epoch: {epoch} | horizon: {horizon:.4f}, full_share: {full_share:.4f}, net: {net_total / block:.4f}, r2: {r2_total / block:.3f}")
-                target_model.load_state_dict(model.state_dict()) # the target model is refreshed every epoch
-                horizon = min(horizon_max, horizon * horizon_growth) # and then asked to look a little further ahead
+                play_seconds = time.perf_counter() - epoch_start - train_seconds # everything in the epoch that was not an update
+                message = f"epoch: {epoch} | horizon: {horizon:.4f}, full_share: {full_share:.4f}, net: {net_total / block:.4f}, "
+                message += f"r2: {r2_total / block:.3f}, play: {play_seconds:.1f}s, train: {train_seconds:.1f}s"
+                log(message)
+                if epoch >= burn_in and (epoch - burn_in) % epoch_count == 0:
+                    target_model.load_state_dict(model.state_dict()) # the target model is refreshed every few epochs
+                    horizon = min(horizon_max, horizon * horizon_growth) # the horizon is raised every few epochs
                 save_checkpoint()
                 block = 0
                 net_total = 0.0
                 r2_total = 0.0
+                train_seconds = 0.0
+                epoch_start = time.perf_counter() 
 except KeyboardInterrupt:
     print('\nKeyboardInterrupt detected. Saving checkpoint...')
     save_checkpoint()

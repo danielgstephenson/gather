@@ -4,7 +4,7 @@ from torch import Tensor
 from config import agent_count, device, max_speed, physics_dtype, rock_count, star_count, \
     star_radius, time_step, world_radius_max, world_radius_min, \
     observer_size, star_token_size, boundary_token_size, action_count
-from model import BotModel
+from model import Bot
 from orbs import Entity, Orb, Rock, Star, Agent, Blade
 from observe import Archive, observe
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn
@@ -88,7 +88,7 @@ class Simulation:
         self.observation = observe(self) # each field is (worlds, agents, ...)
         sizes = (self.observation.observer.shape[-1], self.observation.stars.shape[-1], self.observation.boundary.shape[-1])
         assert sizes == (observer_size, star_token_size, boundary_token_size), sizes # config must agree with what observe produces
-        self.model = BotModel()
+        self.model = Bot()
         self.archive = Archive(
             observer=self.get_buffer(self.observation.observer), # (worlds, agents, block_size, 7)
             boundary=self.get_buffer(self.observation.boundary), # (worlds, agents, block_size, 1, 3)
@@ -123,8 +123,8 @@ def record(sim: Simulation, observation: Archive, reward: Tensor, value: Tensor)
 def step(sim: Simulation):
     observation = sim.observation
     score = sim.score.clone() # (worlds, agents), before the step
-    action, value = sim.model.think(sim.observation)
-    remember(sim)
+    action, value, snapshot = sim.model.think(sim.observation)
+    remember(sim, snapshot)
     act(sim, action)
     sim.measure()
     collide(sim)
