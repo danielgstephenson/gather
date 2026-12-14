@@ -2,13 +2,13 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 from config import agent_count, device, max_speed, physics_dtype, rock_count, star_count, \
-    star_radius, time_step, world_radius_max, world_radius_min, \
+    star_radius, time_step, world_radius_max, world_radius_min, action_tensor, \
     observer_size, star_token_size, boundary_token_size, action_count
 from model import Bot
 from orbs import Entity, Orb, Rock, Star, Agent, Blade
 from observe import Archive, observe
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn
-from remember import get_empty_memory, remember
+from remember import get_empty_memory, remember, get_recent1, get_slot
 from vectors import get_random_vectors, magnitude
 from bot import act
 
@@ -21,7 +21,6 @@ class Simulation:
         self.block_size = block_size
         self.device = device
         self.time = torch.zeros(self.world_count,1,dtype=physics_dtype)
-        self.angle = torch.zeros(self.world_count, dtype=physics_dtype) # how each world is turned in training
         self.entities: list[Entity] = []
         self.orbs: list[Orb] = []
         self.agents: list[Agent] = []
@@ -98,9 +97,11 @@ class Simulation:
         )
         self.rewards = torch.zeros(self.world_count, agent_count, self.block_size, dtype=physics_dtype) # the reward at each step
         self.values = torch.zeros(self.world_count, agent_count, self.block_size, dtype=physics_dtype) # the acting model's value at each step
+        self.thrust = torch.zeros(2) # the sum of the thrusts the model has chosen since this was last cleared
         self.cursor = 0
         self.step_count = 0 # steps taken since the simulation was built
-        self.memory = get_empty_memory(self)
+        self.memory1 = get_empty_memory(self) # level 1, a summary of each tick
+        self.memory2 = get_empty_memory(self) # level 2, a summary of level 1 over the past few ticks
     def get_buffer(self, value: Tensor) -> Tensor:
         shape = (self.world_count, agent_count, self.block_size, *value.shape[2:]) # the value's shape, with a block dimension after agents
         return torch.zeros(shape, dtype=physics_dtype)
@@ -123,8 +124,10 @@ def record(sim: Simulation, observation: Archive, reward: Tensor, value: Tensor)
 def step(sim: Simulation):
     observation = sim.observation
     score = sim.score.clone() # (worlds, agents), before the step
-    action, value, snapshot = sim.model.think(sim.observation)
-    remember(sim, snapshot)
+    bag1 = get_recent1(sim, get_slot(sim.step_count)) # the memories written before this step
+    action, value, summary1 = sim.model.think(sim.observation, bag1)
+    sim.thrust += action_tensor[action].sum(dim=(0, 1)) # before any random action replaces the choice
+    remember(sim, summary1)
     act(sim, action)
     sim.measure()
     collide(sim)
