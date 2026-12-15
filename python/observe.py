@@ -14,12 +14,12 @@ class Archive(NamedTuple):
     position: Tensor # (..., 2), where the observer was, absolute; the model only ever uses differences
     time: Tensor # (..., 1), when the observation was taken
 
-def get_star_tokens(sim: Simulation) -> Tensor:
+def star_tokens(sim: Simulation) -> Tensor:
     position = sim.position[:, sim.star_ids] # (worlds, stars, 2), absolute
     charge = sim.charge[:, :, None] # (worlds, stars, 1)
     return torch.cat([position, charge], dim=-1) # (worlds, stars, 3)
 
-def near_stars(sim: Simulation, star_tokens: Tensor, k: int) -> Tensor:
+def near_star_tokens(sim: Simulation, star_tokens: Tensor, k: int) -> Tensor:
     own_position = sim.position[:, sim.agent_ids] # (worlds, agents, 2)
     offset = star_tokens[:, None, :, :2] - own_position[:, :, None, :] # (worlds, agents, stars, 2)
     charge = star_tokens[:, None, :, 2:].expand(-1, len(sim.agents), -1, -1) # (worlds, agents, stars, 1)
@@ -31,7 +31,7 @@ def near_stars(sim: Simulation, star_tokens: Tensor, k: int) -> Tensor:
     tokens = tokens * tokens[..., -1:] # all zero when out of view
     return tokens[:, :, :k, :] # (worlds, agents, k, 4), the nearest k
 
-def get_observer(sim: Simulation) -> Tensor:
+def observer_tokens(sim: Simulation) -> Tensor:
     own_position = sim.position[:, sim.agent_ids] # (worlds, agents, 2)
     velocity = sim.velocity[:, sim.agent_ids] / max_speed # (worlds, agents, 2)
     score = sim.score[:, :, None] / 200 # (worlds, agents, 1)
@@ -39,7 +39,7 @@ def get_observer(sim: Simulation) -> Tensor:
     blade_velocity = sim.velocity[:, sim.blade_ids] / max_speed # (worlds, agents, 2)
     return torch.cat([velocity, score, blade_position, blade_velocity], dim=-1) # (worlds, agents, 7)
 
-def get_boundary(sim: Simulation) -> Tensor:
+def boundary_tokens(sim: Simulation) -> Tensor:
     own_position = sim.position[:, sim.agent_ids] # (worlds, agents, 2)
     center_distance = magnitude(own_position, keepdim=True) # (worlds, agents, 1)
     boundary_distance = sim.world_radius[:, None, None] - center_distance # (worlds, agents, 1)
@@ -51,9 +51,9 @@ def get_boundary(sim: Simulation) -> Tensor:
 
 def observe(sim: Simulation) -> Archive:
     return Archive(
-        observer=get_observer(sim),
-        boundary=get_boundary(sim),
-        stars=near_stars(sim, get_star_tokens(sim), star_view_count),
+        observer=observer_tokens(sim),
+        boundary=boundary_tokens(sim),
+        stars=near_star_tokens(sim, star_tokens(sim), star_view_count),
         position=sim.position[:, sim.agent_ids, :],
         time=sim.time[:, None, :].expand(-1, agent_count, -1).clone()
     )

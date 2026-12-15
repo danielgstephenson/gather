@@ -26,7 +26,7 @@ view_radius: float = params['view_radius']
 
 world_radius_min = 500
 world_radius_max = 600
-star_separation_min = 300
+star_separation_min = 200
 star_separation_max = 350
 
 agent_drag = 1.0
@@ -35,7 +35,7 @@ rock_drag = 0.5
 spring_power = 3
 move_power = 70
 max_speed = 200
-charge_time = 10
+charge_time = 15
 star_value = 10
 score_decay = 0.01
 
@@ -46,20 +46,23 @@ star_view_count = 4
 
 world_count = 16000 # the number of worlds per simulation
 block_size = 500 # the number of simulation steps per block
-block_count = 6 # the number of blocks before a world is reset
+block_count = 12 # the number of blocks before a world is reset
 epoch_size = 1 # the number of blocks per epoch, after which the log and the checkpoint are written
-burn_in = 30 # the number of epochs before the first update of the target model
-epoch_count = 10 # the number of epochs before later updates of the target model
+burn_in = 10 # the number of epochs before the first update of the target model
+epoch_count = 5 # the number of epochs before later updates of the target model
 stride = 1 # the number of simulation steps between samples
 
-horizon_start = 1 # the expected horizon when training begins (in seconds)
+horizon_start = 1.0 # the expected horizon when training begins (in seconds)
 horizon_max = 32.0 # the expected horizon the curriculum ends at (in seconds)
-horizon_growth = 1.1 # the factor by which the expected horizon grows
+horizon_step = 1.0 # the rate by which the expected horizon increases
 
 batch_size = 8000 # the number of samples per batch
-memory_size = 256 # memories each agent can hold
-memory_stride = 25 # simulation steps between memories
+
 summary_width = 16 # number of memories pooled into one summary
+memory_stride1 = 25 # simulation steps between level 1 memories
+memory_stride2 = memory_stride1 * summary_width # simulation steps between level 2 memories
+memory_size = 40 # memories each agent can hold at each level
+assert memory_size >= summary_width + block_size // memory_stride1 # training reads a block's bags after it is played
 
 action_vector_list = [[0.0,0.0]]
 for i in range(8):

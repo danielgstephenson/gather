@@ -31,7 +31,7 @@ def collide(sim: Simulation):
     sim.shift += sim.inv_mass[:, :, None] * shift.sum(dim=1)
 
 def pull(sim: Simulation):
-    vector = sim.vector[:, sim.blade_ids, sim.owner_ids]
+    vector = sim.vector[:, sim.blade_ids, sim.agent_ids]
     sim.force[:, sim.blade_ids, :] += spring_power * vector
 
 def drift(sim: Simulation):
@@ -54,7 +54,7 @@ def charge(sim: Simulation):
 
 def respawn(sim: Simulation):
     hit = sim.overlap[:, sim.blade_ids[:, None], sim.agent_ids[None, :]] > 0 # (worlds, blades, agents)
-    is_owner = sim.owner_ids[:, None] == sim.agent_ids[None, :] # (blades, agents)
+    is_owner = sim.agent_ids[:, None] == sim.agent_ids[None, :] # (blades, agents)
     hit = hit & ~is_owner
     dead = hit.any(dim=1) # (c, agents)
     sim.score = torch.where(dead, 0, sim.score)

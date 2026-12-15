@@ -7,12 +7,12 @@ from pathlib import Path
 from torch import Tensor
 from typing import Any
 from config import world_count, block_size, stride, batch_size, block_count, epoch_size, time_step, \
-    horizon_start, horizon_max, horizon_growth, burn_in, epoch_count
+    horizon_start, horizon_max, horizon_step, burn_in, epoch_count
 from model import Bot, checkpoint_path, checkpoint_stem, load_checkpoint
 from observe import Archive
 from simulation import Simulation, step
 from reset import reset
-from remember import Memory, get_bag, get_recent1, get_slot
+from memory import Memory
 
 log_path = Path(__file__).parent / 'train.log'
 log_file = open(log_path, 'a', buffering=1) # append, so the record survives restarts
@@ -54,7 +54,7 @@ if checkpoint is None:
 def get_targets() -> Tensor:
     end_prob = max(0, min(1, time_step / horizon)) # the subjective termination probability at each step
     with torch.no_grad():
-        bag1 = get_recent1(sim, get_slot(sim.step_count))
+        bag1 = sim.memory1.read_all(sim.step_count)
         target = target_model.value(sim.observation, bag1) # the value after the block's last step
     targets = torch.zeros_like(sim.rewards) # (worlds, agents, block_size)
     for j in reversed(range(sim.block_size)):
@@ -65,10 +65,10 @@ def get_targets() -> Tensor:
 def get_loss(model: Bot, archive: Archive, bag1: Memory, target: Tensor) -> Tensor:
     return (target - model.value(archive, bag1)).square().mean()
 
-def get_bag1(batch: Tensor) -> Memory: # the bag of level 1 that each sample had when it was played
+def get_batch_bag(batch: Tensor) -> Memory: # the bag each sample had when it was played
     world, agent, sample = torch.unravel_index(batch, sim.rewards[:, :, ::stride].shape)
     step_count = sim.step_count - sim.block_size + sample * stride # the step each sample was observed at
-    return get_bag(sim.memory1, world, agent, get_slot(step_count)) # (batch, summary_width, ...)
+    return sim.memory1.read(world, agent, step_count)
 
 def get_samples(buffer: Tensor) -> Tensor:
     return buffer[:, :, ::stride].flatten(end_dim=2) # (samples, ...), every stride-th step, with worlds, agents and steps merged
@@ -92,7 +92,7 @@ def train_on_block() -> float:
             position=samples.position[batch],
             time=samples.time[batch],
         )
-        loss = get_loss(model, batch_archive, get_bag1(batch), targets[batch])
+        loss = get_loss(model, batch_archive, get_batch_bag(batch), targets[batch])
         opt.zero_grad()
         loss.backward()
         opt.step()
@@ -136,7 +136,7 @@ try:
                 log(message)
                 if epoch >= burn_in and (epoch - burn_in) % epoch_count == 0:
                     target_model.load_state_dict(model.state_dict()) # the target model is refreshed every few epochs
-                    horizon = min(horizon_max, horizon * horizon_growth) # the horizon is raised every few epochs
+                    horizon = min(horizon_max, horizon + horizon_step) # the horizon is raised every few epochs
                 save_checkpoint()
                 block = 0
                 net_total = 0.0

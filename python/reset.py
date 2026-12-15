@@ -47,7 +47,7 @@ def reset(sim: Simulation, chosen: Tensor):
     near = torch.rand(sim.world_count, len(sim.agents), 1) < near_star_share # (worlds, agents, 1)
     position[:, sim.agent_ids] = torch.where(near, nearby, position[:, sim.agent_ids])
     offset = get_random_vectors(sim.world_count, len(sim.blades), scale=blade_reach) # (worlds, blades, 2)
-    blade_position = position[:, sim.owner_ids] + offset
+    blade_position = position[:, sim.agent_ids] + offset
     limit = (sim.world_radius - blade_radius)[:, None, None] # (worlds, 1, 1)
     position[:, sim.blade_ids] = blade_position * (limit / magnitude(blade_position, keepdim=True).clamp(min=limit)) # keep blades inside the boundary
     velocity = get_random_vectors(sim.world_count, len(sim.orbs), scale=move_power/agent_drag)
@@ -58,7 +58,7 @@ def reset(sim: Simulation, chosen: Tensor):
     score = max_score * torch.rand_like(sim.score) # (worlds, agents)
     sim.charge = torch.where(world, charge, sim.charge)
     sim.score = torch.where(world, score, sim.score)
-    sim.memory1.hidden[chosen] = True
-    sim.memory2.hidden[chosen] = True
+    sim.memory1.clear(chosen)
+    sim.memory2.clear(chosen)
     sim.time[chosen] = 0
     sim.observation = observe(sim)

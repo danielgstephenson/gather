@@ -3,39 +3,9 @@ from typing import Any
 import torch
 from torch import nn, Tensor
 from observe import Archive
-from remember import Memory
+from memory import Memory, get_turn, turning_pairs
 from config import action_tensor, observer_size, star_token_size, boundary_token_size, \
-    view_radius, time_step, memory_stride, summary_width
-
-own_size = 10 # 3 squared lengths, 3 dot products, 3 cross products, score
-own_index = torch.tensor([0, 8, 16, 2, 3, 4, 5, 10, 11]) # 3 squared lengths, then a dot and a cross for each pair
-quarter_turn = torch.tensor([1.0, -1.0]) # after swapping a vector's coordinates, this turns it a quarter turn
-
-def dot(a: Tensor, b: Tensor) -> Tensor:
-    return (a * b).sum(dim=-1, keepdim=True)
-
-def cross(a: Tensor, b: Tensor) -> Tensor: 
-    return a[..., :1] * b[..., 1:] - a[..., 1:] * b[..., :1]
-
-def get_relation_size(vector_count: int) -> int: # the size of what get_relation returns
-    return 8 * vector_count + vector_count * (vector_count - 1) # 8 for each vector, 2 for each pair of them
-
-def get_references(vectors: tuple[Tensor, ...]) -> Tensor: # the observer's vectors, each followed by its quarter turn
-    stacked = torch.stack(vectors, dim=1) # (batch, vector_count, 2)
-    turned = stacked.flip(-1) * quarter_turn # a dot product with a turned vector is a cross product with the original
-    return torch.stack([stacked, turned], dim=2).flatten(1, 2) # (batch, 2 * vector_count, 2)
-
-def get_products(vectors: Tensor, reference_vectors: Tensor) -> Tensor: # a dot and a cross product with each reference vector
-    return (vectors[..., None, :] * reference_vectors[:, None, :, :]).sum(dim=-1) # (batch, token_count, 2 * vector_count)
-
-def get_relation(orb_vectors: list[Tensor], reference_vectors: Tensor) -> Tensor: # how a token's vectors lie
-    features = []
-    for part in orb_vectors: # each (batch, token_count, 2), one of the token's own vectors
-        features += [part.norm(dim=-1, keepdim=True), dot(part, part), get_products(part, reference_vectors)]
-    for i in range(len(orb_vectors)):
-        for j in range(i + 1, len(orb_vectors)):
-            features += [dot(orb_vectors[i], orb_vectors[j]), cross(orb_vectors[i], orb_vectors[j])]
-    return torch.cat(features, dim=-1) # (batch, token_count, relation_size)
+    view_radius, time_step, memory_stride1
 
 class Pool(nn.Module): # one vector for each bag of tokens: attention with a single learned query
     def __init__(self, embed_size: int, heads: int):
@@ -55,6 +25,43 @@ class Pool(nn.Module): # one vector for each bag of tokens: attention with a sin
         pooled = (weights[..., None] * values).sum(dim=1).flatten(start_dim=1) # (batch, embed_size)
         return self.out(pooled) # (batch, embed_size)
 
+still_pairs = 10 # pairs of a query or key that are not rotated, for matching on content alone
+
+class Recall(nn.Module): # one vector for each recaller: rotary attention over its bag of memories
+    def __init__(self, embed_size: int, heads: int, stride: int): # stride is the simulation steps between memories
+        super().__init__()
+        self.heads, self.stride = heads, stride
+        self.key_size = 2 * (turning_pairs + still_pairs) # the rotated pairs, each side by side, then the rest
+        scale = self.key_size ** -0.5
+        self.base = nn.Parameter(scale * torch.randn(heads, self.key_size)) # the query before the recaller adds to it
+        self.ask = nn.Linear(embed_size, heads * self.key_size) # what the recaller adds to the query
+        self.key = nn.Linear(embed_size, self.key_size) # what each memory is matched by, shared by the heads
+        self.blank = nn.Parameter(scale * torch.randn(self.key_size)) # the key of "no memory"
+        self.out = nn.Linear(heads * (embed_size + 3), embed_size) # reads each head's pooled memory, offset and age
+        for layer in (self.ask, self.out): # the recaller starts with no say in the query, and the result at zero
+            nn.init.zeros_(layer.weight)
+            nn.init.zeros_(layer.bias)
+    def rotate(self, vectors: Tensor, turn: Tensor) -> Tensor: # (..., key_size) in and out
+        pairs = vectors[..., :2 * turning_pairs].unflatten(-1, (turning_pairs, 2)) # (..., turning_pairs, 2)
+        turned = torch.view_as_real(torch.view_as_complex(pairs) * turn) # each pair read as one complex number
+        return torch.cat([turned.flatten(start_dim=-2), vectors[..., 2 * turning_pairs:]], dim=-1) # the rest unchanged
+    def forward(self, summary: Tensor, bag: Memory, position: Tensor, time: Tensor) -> Tensor:
+        batch, width = bag.hidden.shape # summary (batch, embed_size), position (batch, 2), time (batch, 1)
+        query = self.base + self.ask(summary).view(batch, self.heads, self.key_size) # (batch, heads, key_size)
+        turn = get_turn(position, time, self.stride) # (batch, turning_pairs), for the recaller's time and place
+        turned = self.rotate(query, turn[:, None, :]) # (batch, heads, key_size)
+        keys = self.rotate(self.key(bag.summary), bag.turn) # (batch, width, key_size)
+        scores = keys @ turned.transpose(1, 2) # (batch, width, heads), only differences in time and place survive
+        scores = scores.masked_fill(bag.hidden[:, :, None], float('-inf')) # hidden memories get no weight
+        blank = (query @ self.blank)[:, None, :] # (batch, 1, heads), neither side rotated
+        weights = (torch.cat([scores, blank], dim=1) / self.key_size ** 0.5).softmax(dim=1)[:, :width]
+        weights = weights.transpose(1, 2).contiguous() # (batch, heads, width), laid out afresh for the products below
+        offset = (bag.position - position[:, None, :]) / view_radius # (batch, width, 2), to where a memory was made
+        age = (time[:, None, :] - bag.time) / (width * self.stride * time_step) # (batch, width, 1), 1 after a full bag
+        tags = torch.cat([offset, age], dim=-1) # (batch, width, 3)
+        pooled = torch.cat([weights @ bag.summary, weights @ tags], dim=-1) # (batch, heads, embed_size + 3)
+        return self.out(pooled.flatten(start_dim=1)) # (batch, embed_size)
+
 class Bot(nn.Module):
     def __init__(self, embed_size: int = 64, heads: int = 4):
         super().__init__()
@@ -67,10 +74,9 @@ class Bot(nn.Module):
         self.boundary_embed = nn.Sequential(
             nn.Linear(boundary_size + observer_size, embed_size), nn.SiLU(), nn.Linear(embed_size, embed_size))
         self.pool1 = Pool(embed_size, heads) # the tokens of one view into a summary
-        self.embed1 = nn.Sequential(nn.Linear(embed_size + 3, embed_size), nn.SiLU(), nn.Linear(embed_size, embed_size))
-        self.pool2 = Pool(embed_size, heads) # pool a bag of embed1
-        self.value_head = nn.Sequential( # takes summary1, then summary2
-            nn.Linear(2 * embed_size, embed_size), nn.SiLU(),
+        self.recall2 = Recall(embed_size, heads, memory_stride1) # recent memories into a summary, starting at zero
+        self.value_head = nn.Sequential( # takes the sum of the summaries
+            nn.Linear(embed_size, embed_size), nn.SiLU(),
             nn.Linear(embed_size, embed_size), nn.SiLU(),
             nn.Linear(embed_size, 1))
     def embed(self, net: nn.Module, tokens: Tensor, observer: Tensor) -> tuple[Tensor, Tensor]:
@@ -90,34 +96,25 @@ class Bot(nn.Module):
         shown = torch.zeros(batch, 1, dtype=torch.bool) # the observer token is never hidden
         hidden = torch.cat([shown, boundary_hidden, star_hidden], dim=1) # (batch, token_count)
         return self.pool1(tokens, hidden) # (batch, embed_size)
-    def encode2(self, memory: Memory, position: Tensor, time: Tensor) -> Tensor: # one summary for each bag of memories
-        displacement = (memory.position - position[:, None, :]) / view_radius # (batch, summary_width, 2)
-        age = (time[:, None, :] - memory.time) / (summary_width * memory_stride * time_step) 
-        tokens = torch.cat([memory.summary, displacement, age], dim=-1) # (batch, summary_width, embed_size + 3)
-        blank = torch.zeros_like(tokens[:, :1]) # (batch, 1, embed_size + 3), stands for "no memory" and is never hidden
-        tokens = torch.cat([tokens, blank], dim=1) # (batch, summary_width + 1, embed_size + 3)
-        hidden = torch.cat([memory.hidden, torch.zeros_like(memory.hidden[:, :1])], dim=1) # (batch, summary_width + 1)
-        summary = self.embed1(tokens) # (batch, summary_width + 1, embed_size)
-        return self.pool2(summary, hidden) # (batch, embed_size)
-    def recall2(self, archive: Archive, bag1: Memory) -> Tensor: # the bag of each observer, as read from here and now
+    def recall(self, archive: Archive, summary1: Tensor, bag1: Memory) -> Tensor: # (batch, embed_size), summary2
         position = archive.position.flatten(end_dim=-2) # (batch, 2)
         time = archive.time.flatten(end_dim=-2) # (batch, 1)
-        return self.encode2(bag1, position, time) # (batch, embed_size)
-    def judge(self, summary1: Tensor, summary2: Tensor) -> Tensor: # one value for each observation
-        return self.value_head(torch.cat([summary1, summary2], dim=-1)).squeeze(-1) # (batch,)
-    def value(self, archive: Archive, bag1: Memory) -> Tensor: # any leading shape in, the same leading shape out
+        return self.recall2(summary1, bag1, position, time) # the query is made from summary1
+    def judge(self, summary: Tensor) -> Tensor: # one value for each summed summary
+        return self.value_head(summary).squeeze(-1) # (batch,)
+    def value(self, archive: Archive, bag1: Memory) -> Tensor: # the archive's leading shape in and out
         lead = archive.observer.shape[:-1] # (worlds, agents) when acting, (samples,) when training
         summary1 = self.encode1(archive) # (batch, embed_size)
-        summary2 = self.recall2(archive, bag1) # (batch, embed_size)
-        return self.judge(summary1, summary2).reshape(lead)
+        summary2 = self.recall(archive, summary1, bag1) # (batch, embed_size)
+        return self.judge(summary1 + summary2).reshape(lead)
     def think(self, archive: Archive, bag1: Memory) -> tuple[Tensor, Tensor, Tensor]:
-        with torch.no_grad():
-            summary2 = self.recall2(archive, bag1) # (worlds * agents, embed_size), no part of it depends on velocity
         with torch.enable_grad():
             velocity = archive.observer[..., :2].detach().requires_grad_(True) # (worlds, agents, 2)
             observer = torch.cat([velocity, archive.observer[..., 2:]], dim=-1) # (worlds, agents, observer_size)
             summary1 = self.encode1(archive._replace(observer=observer)) # (worlds * agents, embed_size)
-            value = self.judge(summary1, summary2).reshape(velocity.shape[:-1]) # (worlds, agents)
+            with torch.no_grad(): # the recall is held fixed while the slope is taken
+                summary2 = self.recall(archive, summary1, bag1) # (worlds * agents, embed_size)
+            value = self.judge(summary1 + summary2).reshape(velocity.shape[:-1]) # (worlds, agents)
             gradient = torch.autograd.grad(value.sum(), velocity)[0] # (worlds, agents, 2)
         scores = gradient @ action_tensor.T # (worlds, agents, 9), how much each thrust raises the value
         return scores.argmax(dim=-1), value.detach(), summary1.detach()

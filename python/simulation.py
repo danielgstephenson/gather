@@ -3,12 +3,13 @@ import torch
 from torch import Tensor
 from config import agent_count, device, max_speed, physics_dtype, rock_count, star_count, \
     star_radius, time_step, world_radius_max, world_radius_min, action_tensor, \
-    observer_size, star_token_size, boundary_token_size, action_count
+    observer_size, star_token_size, boundary_token_size, action_count, \
+    memory_stride1, memory_stride2
 from model import Bot
-from orbs import Entity, Orb, Rock, Star, Agent, Blade
+from orb import Entity, Orb, Rock, Star, Agent, Blade
 from observe import Archive, observe
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn
-from remember import get_empty_memory, remember, get_recent1, get_slot
+from memory import Ring, remember
 from vectors import get_random_vectors, magnitude
 from bot import act
 
@@ -46,10 +47,9 @@ class Simulation:
         self.agent_ids = torch.tensor([a.orb_index for a in self.agents],dtype=torch.long)
         self.star_ids = torch.tensor([b.orb_index for b in self.stars], dtype=torch.long)
         self.blade_ids = torch.tensor([b.orb_index for b in self.blades], dtype=torch.long)
-        self.owner_ids = torch.tensor([b.agent.orb_index for b in self.blades], dtype=torch.long)
     def label_orbs(self):
         self.is_self = torch.eye(agent_count, dtype=torch.bool) # (agents, agents), an agent does not see itself as another agent
-        self.is_own_blade = self.owner_ids[None, :] == self.agent_ids[:, None] # (agents, blades), each agent's own blade
+        self.is_own_blade = self.agent_ids[None, :] == self.agent_ids[:, None] # (agents, blades), each agent's own blade
     def set_properties(self):
         self.radius = self.per_world([o.radius for o in self.orbs]) # (worlds, orbs)
         self.inv_mass = self.per_world([1 / o.mass for o in self.orbs]) # (worlds, orbs)
@@ -70,7 +70,7 @@ class Simulation:
         spawn_radius = (self.world_radius - star_radius)[:, None, None] # (worlds, 1, 1)
         self.position = get_random_vectors(self.world_count, n, scale = spawn_radius)
         self.velocity = get_random_vectors(self.world_count, n, scale = 0.1 * max_speed)
-        self.position[:, self.blade_ids] = self.position[:, self.owner_ids]
+        self.position[:, self.blade_ids] = self.position[:, self.agent_ids]
         self.velocity[:, self.blade_ids] = 0
         self.velocity[:, self.agent_ids] = 0
         self.velocity[:, self.star_ids] = 0
@@ -100,8 +100,8 @@ class Simulation:
         self.thrust = torch.zeros(2) # the sum of the thrusts the model has chosen since this was last cleared
         self.cursor = 0
         self.step_count = 0 # steps taken since the simulation was built
-        self.memory1 = get_empty_memory(self) # level 1, a summary of each tick
-        self.memory2 = get_empty_memory(self) # level 2, a summary of level 1 over the past few ticks
+        self.memory1 = Ring(self, memory_stride1) # a token at every tick, read by level 2
+        self.memory2 = Ring(self, memory_stride2) # the same token at every 16th tick
     def get_buffer(self, value: Tensor) -> Tensor:
         shape = (self.world_count, agent_count, self.block_size, *value.shape[2:]) # the value's shape, with a block dimension after agents
         return torch.zeros(shape, dtype=physics_dtype)
@@ -124,7 +124,7 @@ def record(sim: Simulation, observation: Archive, reward: Tensor, value: Tensor)
 def step(sim: Simulation):
     observation = sim.observation
     score = sim.score.clone() # (worlds, agents), before the step
-    bag1 = get_recent1(sim, get_slot(sim.step_count)) # the memories written before this step
+    bag1 = sim.memory1.read_all(sim.step_count) # the memories written before this step
     action, value, summary1 = sim.model.think(sim.observation, bag1)
     sim.thrust += action_tensor[action].sum(dim=(0, 1)) # before any random action replaces the choice
     remember(sim, summary1)
