@@ -76,7 +76,7 @@ class Bot(nn.Module):
         self.pool1 = Pool(embed_size, heads) # the tokens of one view into a summary
         self.recall2 = Recall(embed_size, heads, memory_stride1) # recent memories into a summary, starting at zero
         self.recall3 = Recall(embed_size, heads, memory_stride2) # the same over memories spaced further apart
-        self.value_head = nn.Sequential( # takes the current token
+        self.value_head = nn.Sequential( # takes the sum of the summaries
             nn.Linear(embed_size, embed_size), nn.SiLU(),
             nn.Linear(embed_size, embed_size), nn.SiLU(),
             nn.Linear(embed_size, 1))
@@ -85,7 +85,7 @@ class Bot(nn.Module):
         features = torch.cat([tokens[..., :-1], context], dim=-1) # everything but the seen flag, then the observer
         hidden = tokens[..., -1] < 0.5 # (batch, token_count), the seen flag says which rows are hidden
         return net(features), hidden # (batch, token_count, embed_size), (batch, token_count)
-    def encode1(self, archive: Archive) -> Tensor: # one summary for each observation
+    def encode1(self, archive: Archive) -> Tensor: # one summary for each observation, magnitude normalized
         observer = archive.observer.flatten(end_dim=-2) # (batch, observer_size)
         boundary = archive.boundary.flatten(end_dim=-3) # (batch, 1, 3)
         stars = archive.stars.flatten(end_dim=-3) # (batch, star_view_count, 4)
@@ -96,36 +96,36 @@ class Bot(nn.Module):
         tokens = torch.cat([observer_token, boundary_tokens, star_tokens], dim=1) # (batch, tokens, embed_size)
         shown = torch.zeros(batch, 1, dtype=torch.bool) # the observer token is never hidden
         hidden = torch.cat([shown, boundary_hidden, star_hidden], dim=1) # (batch, token_count)
-        return self.pool1(tokens, hidden) # (batch, embed_size)
-    def recall(self, archive: Archive, summary1: Tensor, bag1: Bag, bag2: Bag) -> Tensor: # (batch, embed_size)
+        return self.pack(self.pool1(tokens, hidden)) # (batch, embed_size)
+    def recall(self, archive: Archive, summary1: Tensor, bag1: Bag, bag2: Bag) -> tuple[Tensor, Tensor]:
         position = archive.position.flatten(end_dim=-2) # (batch, 2)
         time = archive.time.flatten(end_dim=-2) # (batch, 1)
         summary2 = self.recall2(summary1, bag1, position, time) # the query is made from summary1
         summary3 = self.recall3(summary1 + summary2, bag2, position, time) # the query is made from both
-        return summary2 + summary3
-    def pack(self, summary: Tensor) -> Tensor: # a token: the summed summaries' direction, at a fixed length
-        length = summary.norm(dim=-1, keepdim=True).clamp(min=1e-6) # (batch, 1)
-        return summary * (summary.shape[-1] ** 0.5 / length) # (batch, embed_size), each number about 1 in size
-    def judge(self, token: Tensor) -> Tensor: # one value for each token
-        return self.value_head(token).squeeze(-1) # (batch,)
+        return summary2, summary3 # (batch, embed_size) each
+    def pack(self, summary: Tensor) -> Tensor: # the summary's direction, at a fixed magnitude
+        magnitude = summary.norm(dim=-1, keepdim=True).clamp(min=1e-6) # (batch, 1)
+        return summary * (summary.shape[-1] ** 0.5 / magnitude) # (batch, embed_size), each number about 1 in size
+    def judge(self, summary: Tensor) -> Tensor: # one value for each summed summary
+        return self.value_head(summary).squeeze(-1) # (batch,)
     def value(self, archive: Archive, bag1: Bag, bag2: Bag) -> Tensor: # the archive's leading shape in and out
         lead = archive.observer.shape[:-1] # (worlds, agents) when acting, (samples,) when training
         summary1 = self.encode1(archive) # (batch, embed_size)
-        recalled = self.recall(archive, summary1, bag1, bag2) # (batch, embed_size)
-        return self.judge(self.pack(summary1 + recalled)).reshape(lead)
-    def think(self, archive: Archive, bag1: Bag, bag2: Bag) -> tuple[Tensor, Tensor, Tensor]:
+        summary2, summary3 = self.recall(archive, summary1, bag1, bag2)
+        return self.judge(summary1 + summary2 + summary3).reshape(lead)
+    def think(self, archive: Archive, bag1: Bag, bag2: Bag) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         with torch.enable_grad():
             velocity = archive.observer[..., :2].detach().requires_grad_(True) # (worlds, agents, 2)
             observer = torch.cat([velocity, archive.observer[..., 2:]], dim=-1) # (worlds, agents, observer_size)
             summary1 = self.encode1(archive._replace(observer=observer)) # (worlds * agents, embed_size)
             with torch.no_grad(): # the recall is held fixed while the slope is taken
-                recalled = self.recall(archive, summary1, bag1, bag2) # (worlds * agents, embed_size)
-            token = self.pack(summary1 + recalled) # (worlds * agents, embed_size), read by the head and remembered
-            value = self.judge(token).reshape(velocity.shape[:-1]) # (worlds, agents)
+                summary2, summary3 = self.recall(archive, summary1, bag1, bag2)
+            sum2 = summary1 + summary2 # (worlds * agents, embed_size)
+            value = self.judge(sum2 + summary3).reshape(velocity.shape[:-1]) # (worlds, agents)
             gradient = torch.autograd.grad(value.sum(), velocity)[0] # (worlds, agents, 2)
         scores = gradient @ action_tensor.T # (worlds, agents, 9), how much each thrust raises the value
-        return scores.argmax(dim=-1), value.detach(), token.detach()
-
+        return scores.argmax(dim=-1), value.detach(), summary1.detach(), sum2.detach() # the last two are remembered
+    
 checkpoint_dir = os.path.join(os.path.dirname(__file__), 'checkpoints')
 checkpoint_stem = os.path.join(checkpoint_dir, 'checkpoint')
 checkpoint_path = checkpoint_stem + '.pt'

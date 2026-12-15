@@ -7,7 +7,7 @@ from pathlib import Path
 from torch import Tensor
 from typing import Any
 from config import world_count, block_size, stride, batch_size, block_count, epoch_size, time_step, \
-    horizon_start, horizon_max, horizon_step, burn_in, epoch_count
+    horizon_start, horizon_max, horizon_step, burn_in, target_interval, horizon_interval
 from model import Bot, checkpoint_path, checkpoint_stem, load_checkpoint
 from observe import Archive
 from simulation import Simulation, step
@@ -22,11 +22,11 @@ def log(message: str):
 epoch = 0
 horizon = horizon_start # the expected horizon (in seconds)
 
-learning_rate = 1e-4
+learning_rate = 1e-3
 sim = Simulation(world_count,block_size)
 target_model = sim.model # acts in the simulation and values the tail, refreshed every epoch
 model = copy.deepcopy(target_model) # the model being trained
-opt = torch.optim.AdamW(model.parameters(), lr=learning_rate)
+opt = torch.optim.AdamW(model.parameters(), lr=learning_rate, fused=True)
 
 def save_checkpoint():
     checkpoint: dict[str, Any] = {
@@ -48,6 +48,7 @@ if checkpoint is not None:
     opt.load_state_dict(checkpoint['opt'])
     for group in opt.param_groups: # the saved state carries the old rate
         group['lr'] = learning_rate
+        group['fused'] = True
     epoch = checkpoint['epoch']
     horizon = checkpoint['horizon']
     target_model.load_state_dict(checkpoint.get('target_model', checkpoint['model']))
@@ -136,8 +137,9 @@ try:
                 message += f"r2: {r2_total / block:.3f}, lean: {lean:.3f}, "
                 message += f"play: {play_seconds:.1f}s, train: {train_seconds:.1f}s"
                 log(message)
-                if epoch >= burn_in and (epoch - burn_in) % epoch_count == 0:
+                if epoch >= burn_in and (epoch - burn_in) % target_interval == 0:
                     target_model.load_state_dict(model.state_dict()) # the target model is refreshed every few epochs
+                if epoch >= burn_in and (epoch - burn_in) % horizon_interval == 0:
                     horizon = min(horizon_max, horizon + horizon_step) # the horizon is raised every few epochs
                 save_checkpoint()
                 block = 0

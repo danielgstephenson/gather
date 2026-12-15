@@ -49,19 +49,20 @@ block_size = 500 # the number of simulation steps per block
 block_count = 12 # the number of blocks before a world is reset
 epoch_size = 1 # the number of blocks per epoch, after which the log and the checkpoint are written
 burn_in = 10 # the number of epochs before the first update of the target model
-epoch_count = 5 # the number of epochs before later updates of the target model
-stride = 1 # the number of simulation steps between samples
+target_interval = 5 # the number of epochs between target model updates, after the burn-in 
+horizon_interval = 5 # the number of epochs between horizon updates, after the burn-in
+stride = 8 # the number of simulation steps between samples
 
 horizon_start = 1.0 # the expected horizon when training begins (in seconds)
 horizon_max = 32.0 # the expected horizon the curriculum ends at (in seconds)
 horizon_step = 1.0 # the rate by which the expected horizon increases
 
-batch_size = 8000 # the number of samples per batch
+batch_size = 4000 # the number of samples per batch
 
-summary_width = 16 # number of memories pooled into one summary
-memory_stride1 = 25 # simulation steps between level 1 memories
+summary_width = 8 # number of memories pooled into one summary
+memory_stride1 = 100 # simulation steps between level 1 memories
 memory_stride2 = memory_stride1 * summary_width # simulation steps between level 2 memories
-memory_size = 40 # memories each agent can hold at each level
+memory_size = 16 # memories each agent can hold at each level
 assert memory_size >= summary_width + block_size // memory_stride1 # training reads a block's bags after it is played
 
 action_vector_list = [[0.0,0.0]]

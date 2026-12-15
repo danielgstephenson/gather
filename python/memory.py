@@ -65,9 +65,9 @@ class Ring: # the newest memories of every agent, one written every stride steps
 def get_bags(sim: Simulation) -> tuple[Bag, Bag]: # what every agent may look back on at the current step
     return sim.memory1.read_all(sim.step_count), sim.memory2.read_all(sim.step_count)
 
-def remember(sim: Simulation, token: Tensor): # the same token goes to each ring that is due
-    token = token.reshape(sim.world_count, agent_count, -1) # (worlds, agents, embed_size)
+def remember(sim: Simulation, token1: Tensor, token2: Tensor): # each ring keeps the tokens of one level
     position, time = sim.observation.position, sim.observation.time
-    for ring in (sim.memory1, sim.memory2):
+    for ring, token in ((sim.memory1, token1), (sim.memory2, token2)):
         if ring.is_due(sim.step_count):
+            token = token.reshape(sim.world_count, agent_count, -1) # (worlds, agents, embed_size)
             ring.write(sim.step_count, token, position, time)

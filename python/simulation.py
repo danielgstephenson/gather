@@ -100,8 +100,8 @@ class Simulation:
         self.thrust = torch.zeros(2) # the sum of the thrusts the model has chosen since this was last cleared
         self.cursor = 0
         self.step_count = 0 # steps taken since the simulation was built
-        self.memory1 = Ring(self, memory_stride1) # a token at every tick, read by level 2
-        self.memory2 = Ring(self, memory_stride2) # the same token at every 16th tick
+        self.memory1 = Ring(self, memory_stride1) # a level 1 token at every tick, read by level 2
+        self.memory2 = Ring(self, memory_stride2) # a level 2 token at every summary_width ticks, read by level 3
     def get_buffer(self, value: Tensor) -> Tensor:
         shape = (self.world_count, agent_count, self.block_size, *value.shape[2:]) # the value's shape, with a block dimension after agents
         return torch.zeros(shape, dtype=physics_dtype)
@@ -124,9 +124,9 @@ def record(sim: Simulation, observation: Archive, reward: Tensor, value: Tensor)
 def step(sim: Simulation):
     observation = sim.observation
     score = sim.score.clone() # (worlds, agents), before the step
-    action, value, token = sim.model.think(sim.observation, *get_bags(sim)) # the memories written before this step
+    action, value, token1, token2 = sim.model.think(sim.observation, *get_bags(sim)) # memories from before this step
     sim.thrust += action_tensor[action].sum(dim=(0, 1)) # before any random action replaces the choice
-    remember(sim, token)
+    remember(sim, token1, token2)
     act(sim, action)
     sim.measure()
     collide(sim)
