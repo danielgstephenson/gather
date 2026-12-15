@@ -3,9 +3,9 @@ from typing import Any
 import torch
 from torch import nn, Tensor
 from observe import Archive
-from memory import Memory, get_turn, turning_pairs
+from memory import Bag, get_turn, turning_pairs
 from config import action_tensor, observer_size, star_token_size, boundary_token_size, \
-    view_radius, time_step, memory_stride1
+    view_radius, time_step, memory_stride1, memory_stride2
 
 class Pool(nn.Module): # one vector for each bag of tokens: attention with a single learned query
     def __init__(self, embed_size: int, heads: int):
@@ -45,7 +45,7 @@ class Recall(nn.Module): # one vector for each recaller: rotary attention over i
         pairs = vectors[..., :2 * turning_pairs].unflatten(-1, (turning_pairs, 2)) # (..., turning_pairs, 2)
         turned = torch.view_as_real(torch.view_as_complex(pairs) * turn) # each pair read as one complex number
         return torch.cat([turned.flatten(start_dim=-2), vectors[..., 2 * turning_pairs:]], dim=-1) # the rest unchanged
-    def forward(self, summary: Tensor, bag: Memory, position: Tensor, time: Tensor) -> Tensor:
+    def forward(self, summary: Tensor, bag: Bag, position: Tensor, time: Tensor) -> Tensor:
         batch, width = bag.hidden.shape # summary (batch, embed_size), position (batch, 2), time (batch, 1)
         query = self.base + self.ask(summary).view(batch, self.heads, self.key_size) # (batch, heads, key_size)
         turn = get_turn(position, time, self.stride) # (batch, turning_pairs), for the recaller's time and place
@@ -75,7 +75,8 @@ class Bot(nn.Module):
             nn.Linear(boundary_size + observer_size, embed_size), nn.SiLU(), nn.Linear(embed_size, embed_size))
         self.pool1 = Pool(embed_size, heads) # the tokens of one view into a summary
         self.recall2 = Recall(embed_size, heads, memory_stride1) # recent memories into a summary, starting at zero
-        self.value_head = nn.Sequential( # takes the sum of the summaries
+        self.recall3 = Recall(embed_size, heads, memory_stride2) # the same over memories spaced further apart
+        self.value_head = nn.Sequential( # takes the current token
             nn.Linear(embed_size, embed_size), nn.SiLU(),
             nn.Linear(embed_size, embed_size), nn.SiLU(),
             nn.Linear(embed_size, 1))
@@ -96,28 +97,34 @@ class Bot(nn.Module):
         shown = torch.zeros(batch, 1, dtype=torch.bool) # the observer token is never hidden
         hidden = torch.cat([shown, boundary_hidden, star_hidden], dim=1) # (batch, token_count)
         return self.pool1(tokens, hidden) # (batch, embed_size)
-    def recall(self, archive: Archive, summary1: Tensor, bag1: Memory) -> Tensor: # (batch, embed_size), summary2
+    def recall(self, archive: Archive, summary1: Tensor, bag1: Bag, bag2: Bag) -> Tensor: # (batch, embed_size)
         position = archive.position.flatten(end_dim=-2) # (batch, 2)
         time = archive.time.flatten(end_dim=-2) # (batch, 1)
-        return self.recall2(summary1, bag1, position, time) # the query is made from summary1
-    def judge(self, summary: Tensor) -> Tensor: # one value for each summed summary
-        return self.value_head(summary).squeeze(-1) # (batch,)
-    def value(self, archive: Archive, bag1: Memory) -> Tensor: # the archive's leading shape in and out
+        summary2 = self.recall2(summary1, bag1, position, time) # the query is made from summary1
+        summary3 = self.recall3(summary1 + summary2, bag2, position, time) # the query is made from both
+        return summary2 + summary3
+    def pack(self, summary: Tensor) -> Tensor: # a token: the summed summaries' direction, at a fixed length
+        length = summary.norm(dim=-1, keepdim=True).clamp(min=1e-6) # (batch, 1)
+        return summary * (summary.shape[-1] ** 0.5 / length) # (batch, embed_size), each number about 1 in size
+    def judge(self, token: Tensor) -> Tensor: # one value for each token
+        return self.value_head(token).squeeze(-1) # (batch,)
+    def value(self, archive: Archive, bag1: Bag, bag2: Bag) -> Tensor: # the archive's leading shape in and out
         lead = archive.observer.shape[:-1] # (worlds, agents) when acting, (samples,) when training
         summary1 = self.encode1(archive) # (batch, embed_size)
-        summary2 = self.recall(archive, summary1, bag1) # (batch, embed_size)
-        return self.judge(summary1 + summary2).reshape(lead)
-    def think(self, archive: Archive, bag1: Memory) -> tuple[Tensor, Tensor, Tensor]:
+        recalled = self.recall(archive, summary1, bag1, bag2) # (batch, embed_size)
+        return self.judge(self.pack(summary1 + recalled)).reshape(lead)
+    def think(self, archive: Archive, bag1: Bag, bag2: Bag) -> tuple[Tensor, Tensor, Tensor]:
         with torch.enable_grad():
             velocity = archive.observer[..., :2].detach().requires_grad_(True) # (worlds, agents, 2)
             observer = torch.cat([velocity, archive.observer[..., 2:]], dim=-1) # (worlds, agents, observer_size)
             summary1 = self.encode1(archive._replace(observer=observer)) # (worlds * agents, embed_size)
             with torch.no_grad(): # the recall is held fixed while the slope is taken
-                summary2 = self.recall(archive, summary1, bag1) # (worlds * agents, embed_size)
-            value = self.judge(summary1 + summary2).reshape(velocity.shape[:-1]) # (worlds, agents)
+                recalled = self.recall(archive, summary1, bag1, bag2) # (worlds * agents, embed_size)
+            token = self.pack(summary1 + recalled) # (worlds * agents, embed_size), read by the head and remembered
+            value = self.judge(token).reshape(velocity.shape[:-1]) # (worlds, agents)
             gradient = torch.autograd.grad(value.sum(), velocity)[0] # (worlds, agents, 2)
         scores = gradient @ action_tensor.T # (worlds, agents, 9), how much each thrust raises the value
-        return scores.argmax(dim=-1), value.detach(), summary1.detach()
+        return scores.argmax(dim=-1), value.detach(), token.detach()
 
 checkpoint_dir = os.path.join(os.path.dirname(__file__), 'checkpoints')
 checkpoint_stem = os.path.join(checkpoint_dir, 'checkpoint')

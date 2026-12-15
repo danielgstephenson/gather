@@ -12,7 +12,7 @@ from model import Bot, checkpoint_path, checkpoint_stem, load_checkpoint
 from observe import Archive
 from simulation import Simulation, step
 from reset import reset
-from memory import Memory
+from memory import Bag, get_bags
 
 log_path = Path(__file__).parent / 'train.log'
 log_file = open(log_path, 'a', buffering=1) # append, so the record survives restarts
@@ -22,10 +22,11 @@ def log(message: str):
 epoch = 0
 horizon = horizon_start # the expected horizon (in seconds)
 
+learning_rate = 1e-4
 sim = Simulation(world_count,block_size)
 target_model = sim.model # acts in the simulation and values the tail, refreshed every epoch
 model = copy.deepcopy(target_model) # the model being trained
-opt = torch.optim.AdamW(model.parameters(), lr=3e-4)
+opt = torch.optim.AdamW(model.parameters(), lr=learning_rate)
 
 def save_checkpoint():
     checkpoint: dict[str, Any] = {
@@ -45,6 +46,8 @@ checkpoint = load_checkpoint(model, sim.device)
 if checkpoint is not None:
     print(f'Loaded checkpoint from {checkpoint_path}')
     opt.load_state_dict(checkpoint['opt'])
+    for group in opt.param_groups: # the saved state carries the old rate
+        group['lr'] = learning_rate
     epoch = checkpoint['epoch']
     horizon = checkpoint['horizon']
     target_model.load_state_dict(checkpoint.get('target_model', checkpoint['model']))
@@ -54,21 +57,20 @@ if checkpoint is None:
 def get_targets() -> Tensor:
     end_prob = max(0, min(1, time_step / horizon)) # the subjective termination probability at each step
     with torch.no_grad():
-        bag1 = sim.memory1.read_all(sim.step_count)
-        target = target_model.value(sim.observation, bag1) # the value after the block's last step
+        target = target_model.value(sim.observation, *get_bags(sim)) # the value after the block's last step
     targets = torch.zeros_like(sim.rewards) # (worlds, agents, block_size)
     for j in reversed(range(sim.block_size)):
         target = end_prob * sim.rewards[:, :, j] + (1 - end_prob) * target
         targets[:, :, j] = target
     return targets[:, :, ::stride] # (worlds, agents, samples), the discounted gain in score from every stride-th step
 
-def get_loss(model: Bot, archive: Archive, bag1: Memory, target: Tensor) -> Tensor:
-    return (target - model.value(archive, bag1)).square().mean()
+def get_loss(model: Bot, archive: Archive, bag1: Bag, bag2: Bag, target: Tensor) -> Tensor:
+    return (target - model.value(archive, bag1, bag2)).square().mean()
 
-def get_batch_bag(batch: Tensor) -> Memory: # the bag each sample had when it was played
+def get_batch_bags(batch: Tensor) -> tuple[Bag, Bag]: # the bags each sample had when it was played
     world, agent, sample = torch.unravel_index(batch, sim.rewards[:, :, ::stride].shape)
     step_count = sim.step_count - sim.block_size + sample * stride # the step each sample was observed at
-    return sim.memory1.read(world, agent, step_count)
+    return sim.memory1.read(world, agent, step_count), sim.memory2.read(world, agent, step_count)
 
 def get_samples(buffer: Tensor) -> Tensor:
     return buffer[:, :, ::stride].flatten(end_dim=2) # (samples, ...), every stride-th step, with worlds, agents and steps merged
@@ -92,7 +94,7 @@ def train_on_block() -> float:
             position=samples.position[batch],
             time=samples.time[batch],
         )
-        loss = get_loss(model, batch_archive, get_batch_bag(batch), targets[batch])
+        loss = get_loss(model, batch_archive, *get_batch_bags(batch), targets[batch])
         opt.zero_grad()
         loss.backward()
         opt.step()

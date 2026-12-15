@@ -9,7 +9,7 @@ from model import Bot
 from orb import Entity, Orb, Rock, Star, Agent, Blade
 from observe import Archive, observe
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn
-from memory import Ring, remember
+from memory import Ring, remember, get_bags
 from vectors import get_random_vectors, magnitude
 from bot import act
 
@@ -124,10 +124,9 @@ def record(sim: Simulation, observation: Archive, reward: Tensor, value: Tensor)
 def step(sim: Simulation):
     observation = sim.observation
     score = sim.score.clone() # (worlds, agents), before the step
-    bag1 = sim.memory1.read_all(sim.step_count) # the memories written before this step
-    action, value, summary1 = sim.model.think(sim.observation, bag1)
+    action, value, token = sim.model.think(sim.observation, *get_bags(sim)) # the memories written before this step
     sim.thrust += action_tensor[action].sum(dim=(0, 1)) # before any random action replaces the choice
-    remember(sim, summary1)
+    remember(sim, token)
     act(sim, action)
     sim.measure()
     collide(sim)
