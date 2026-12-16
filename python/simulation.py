@@ -3,15 +3,15 @@ import torch
 from torch import Tensor
 from config import agent_count, device, max_speed, physics_dtype, rock_count, star_count, \
     star_radius, time_step, world_radius_max, world_radius_min, action_tensor, \
-    observer_size, star_token_size, boundary_token_size, action_count, \
-    memory_stride1, memory_stride2
+    observer_token_size, star_token_size, boundary_token_size, \
+    memory_stride1, memory_stride2, action_noise, hold_time, choice_stride
 from model import Bot
 from orb import Entity, Orb, Rock, Star, Agent, Blade
 from observe import Archive, observe
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn
 from memory import Ring, remember, get_bags
 from vectors import get_random_vectors, magnitude
-from bot import act
+from bot import choose, push
 
 # Names are singular when indexed only by world and orb, and plural or collective when they also span time.
 # Plural for lists of indices like agent_ids, star_ids, blade_ids.
@@ -28,8 +28,8 @@ class Simulation:
         self.blades: list[Blade] = []
         self.rocks: list[Rock] = []
         self.stars: list[Star] = []
-        self.noise = 0.2 # share of random bot actions
-        self.hold = 50 # steps a random action is held, one second
+        self.action_noise = action_noise # share of the bot's choices that are made at random
+        self.hold_time = hold_time # the mean time an action stays in force (in seconds)
         self.build()
     def build(self):
         self.create_orbs()
@@ -81,12 +81,11 @@ class Simulation:
         self.charge = torch.ones(self.world_count, star_count, dtype=physics_dtype) # (worlds, stars)
         self.score = torch.zeros(self.world_count, agent_count, dtype=physics_dtype) # (worlds, agents)
         self.pilot = torch.full((self.world_count, agent_count), -1, dtype=torch.long) # (worlds, agents), -1 means the bot decides
-        self.wander = torch.zeros(self.world_count, agent_count, dtype=torch.bool) # (worlds, agents)
-        self.random_action = torch.randint(0, action_count, self.wander.shape)
+        self.action = torch.zeros(self.world_count, agent_count, dtype=torch.long) # (worlds, agents), the action in force
     def setup_model(self):
         self.observation = observe(self) # each field is (worlds, agents, ...)
         sizes = (self.observation.observer.shape[-1], self.observation.stars.shape[-1], self.observation.boundary.shape[-1])
-        assert sizes == (observer_size, star_token_size, boundary_token_size), sizes # config must agree with what observe produces
+        assert sizes == (observer_token_size, star_token_size, boundary_token_size), sizes # config must agree with what observe produces
         self.model = Bot()
         self.archive = Archive(
             observer=self.get_buffer(self.observation.observer), # (worlds, agents, block_size, 7)
@@ -96,7 +95,8 @@ class Simulation:
             time=self.get_buffer(self.observation.time) # (worlds, agents, block_size, 1)
         )
         self.rewards = torch.zeros(self.world_count, agent_count, self.block_size, dtype=physics_dtype) # the reward at each step
-        self.values = torch.zeros(self.world_count, agent_count, self.block_size, dtype=physics_dtype) # the acting model's value at each step
+        self.opportunities = torch.zeros(self.world_count, agent_count, self.block_size, dtype=torch.bool) # whether the bot could choose
+        self.actions = torch.zeros(self.world_count, agent_count, self.block_size, dtype=torch.long) # the action in force at each step
         self.thrust = torch.zeros(2) # the sum of the thrusts the model has chosen since this was last cleared
         self.cursor = 0
         self.step_count = 0 # steps taken since the simulation was built
@@ -114,20 +114,25 @@ class Simulation:
         columns = [torch.as_tensor(v, dtype=physics_dtype, device=device).expand(self.world_count) for v in values]
         return torch.stack(columns, dim=1) # (worlds, n)
 
-def record(sim: Simulation, observation: Archive, reward: Tensor, value: Tensor):
+def record(sim: Simulation, observation: Archive, reward: Tensor, opportunity: Tensor):
+    sim.opportunities[:, :, sim.cursor] = opportunity # (worlds, agents), whether the bot could choose at this step
+    sim.actions[:, :, sim.cursor] = sim.action # (worlds, agents), the action in force during this step
     for buffer, field in zip(sim.archive, observation):
         buffer[:, :, sim.cursor] = field
     sim.rewards[:, :, sim.cursor] = reward # (worlds, agents), the change in score over the step
-    sim.values[:, :, sim.cursor] = value # (worlds, agents), the value the action was chosen under
     sim.cursor = (sim.cursor + 1) % sim.block_size
 
 def step(sim: Simulation):
     observation = sim.observation
     score = sim.score.clone() # (worlds, agents), before the step
-    action, value, token1, token2 = sim.model.think(sim.observation, *get_bags(sim)) # memories from before this step
-    sim.thrust += action_tensor[action].sum(dim=(0, 1)) # before any random action replaces the choice
-    remember(sim, token1, token2)
-    act(sim, action)
+    if sim.step_count % choice_stride == 0: # the bot thinks, and may get to choose, only on these steps
+        choice, token1, token2 = sim.model.think(sim.observation, *get_bags(sim)) # memories from before this step
+        sim.thrust += action_tensor[choice].sum(dim=(0, 1)) # what the bot would choose, whether or not it gets to
+        remember(sim, token1, token2)
+        opportunity = choose(sim, choice)
+    else:
+        opportunity = torch.zeros_like(sim.action, dtype=torch.bool) # (worlds, agents), no choices on other steps
+    push(sim)
     sim.measure()
     collide(sim)
     charge(sim)
@@ -142,4 +147,4 @@ def step(sim: Simulation):
     sim.step_count += 1
     sim.observation = observe(sim)
     reward = (sim.score - score) / time_step
-    record(sim, observation, reward, value)
+    record(sim, observation, reward, opportunity)

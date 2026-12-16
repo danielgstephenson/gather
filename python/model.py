@@ -4,8 +4,8 @@ import torch
 from torch import nn, Tensor
 from observe import Archive
 from memory import Bag, get_turn, turning_pairs
-from config import action_tensor, observer_size, star_token_size, boundary_token_size, \
-    view_radius, time_step, memory_stride1, memory_stride2
+from config import observer_token_size, star_token_size, boundary_token_size, \
+    view_radius, time_step, memory_stride1, memory_stride2, action_count
 
 class Pool(nn.Module): # one vector for each bag of tokens: attention with a single learned query
     def __init__(self, embed_size: int, heads: int):
@@ -68,11 +68,11 @@ class Bot(nn.Module):
         star_size = star_token_size - 1 # the seen flag is a mask, not a feature
         boundary_size = boundary_token_size - 1 # the same for the boundary
         self.observer_embed = nn.Sequential(
-            nn.Linear(observer_size, embed_size), nn.SiLU(), nn.Linear(embed_size, embed_size))
+            nn.Linear(observer_token_size, embed_size), nn.SiLU(), nn.Linear(embed_size, embed_size))
         self.star_embed = nn.Sequential(
-            nn.Linear(star_size + observer_size, embed_size), nn.SiLU(), nn.Linear(embed_size, embed_size))
+            nn.Linear(star_size + observer_token_size, embed_size), nn.SiLU(), nn.Linear(embed_size, embed_size))
         self.boundary_embed = nn.Sequential(
-            nn.Linear(boundary_size + observer_size, embed_size), nn.SiLU(), nn.Linear(embed_size, embed_size))
+            nn.Linear(boundary_size + observer_token_size, embed_size), nn.SiLU(), nn.Linear(embed_size, embed_size))
         self.pool1 = Pool(embed_size, heads) # the tokens of one view into a summary
         self.recall2 = Recall(embed_size, heads, memory_stride1) # recent memories into a summary, starting at zero
         self.recall3 = Recall(embed_size, heads, memory_stride2) # the same over memories spaced further apart
@@ -80,6 +80,12 @@ class Bot(nn.Module):
             nn.Linear(embed_size, embed_size), nn.SiLU(),
             nn.Linear(embed_size, embed_size), nn.SiLU(),
             nn.Linear(embed_size, 1))
+        last = nn.Linear(embed_size, action_count)
+        nn.init.zeros_(last.weight) # no action is better than another until training says so
+        nn.init.zeros_(last.bias)
+        self.advantage_head = nn.Sequential( # takes the same sum, and gives a number for each action
+            nn.Linear(embed_size, embed_size), nn.SiLU(),
+            nn.Linear(embed_size, embed_size), nn.SiLU(), last)
     def embed(self, net: nn.Module, tokens: Tensor, observer: Tensor) -> tuple[Tensor, Tensor]:
         context = observer[:, None, :].expand(-1, tokens.shape[1], -1) # (batch, token_count, observer_size)
         features = torch.cat([tokens[..., :-1], context], dim=-1) # everything but the seen flag, then the observer
@@ -108,23 +114,27 @@ class Bot(nn.Module):
         return summary * (summary.shape[-1] ** 0.5 / magnitude) # (batch, embed_size), each number about 1 in size
     def judge(self, summary: Tensor) -> Tensor: # one value for each summed summary
         return self.value_head(summary).squeeze(-1) # (batch,)
-    def value(self, archive: Archive, bag1: Bag, bag2: Bag) -> Tensor: # the archive's leading shape in and out
-        lead = archive.observer.shape[:-1] # (worlds, agents) when acting, (samples,) when training
+    def advantage(self, summary: Tensor) -> Tensor: # how much better each action is than what the bot usually does
+        return self.advantage_head(summary) # (batch, actions)
+    def summarize(self, archive: Archive, bag1: Bag, bag2: Bag) -> Tensor: # the sum of the three levels' summaries
         summary1 = self.encode1(archive) # (batch, embed_size)
         summary2, summary3 = self.recall(archive, summary1, bag1, bag2)
-        return self.judge(summary1 + summary2 + summary3).reshape(lead)
-    def think(self, archive: Archive, bag1: Bag, bag2: Bag) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-        with torch.enable_grad():
-            velocity = archive.observer[..., :2].detach().requires_grad_(True) # (worlds, agents, 2)
-            observer = torch.cat([velocity, archive.observer[..., 2:]], dim=-1) # (worlds, agents, observer_size)
-            summary1 = self.encode1(archive._replace(observer=observer)) # (worlds * agents, embed_size)
-            with torch.no_grad(): # the recall is held fixed while the slope is taken
-                summary2, summary3 = self.recall(archive, summary1, bag1, bag2)
+        return summary1 + summary2 + summary3 # (batch, embed_size)
+    def value(self, archive: Archive, bag1: Bag, bag2: Bag) -> Tensor: # the archive's leading shape in and out
+        lead = archive.observer.shape[:-1] # (worlds, agents) when acting, (samples,) when training
+        return self.judge(self.summarize(archive, bag1, bag2)).reshape(lead)
+    def Q(self, archive: Archive, bag1: Bag, bag2: Bag, action: Tensor) -> Tensor: # the action-value function 
+        summary = self.summarize(archive, bag1, bag2) # (batch, embed_size)
+        advantage = self.advantage(summary).gather(-1, action.reshape(-1, 1)).squeeze(-1) # (batch,)
+        return (self.judge(summary) + advantage).reshape(action.shape) # the action's shape in and out
+    def think(self, archive: Archive, bag1: Bag, bag2: Bag) -> tuple[Tensor, Tensor, Tensor]:
+        lead = archive.observer.shape[:-1] # (worlds, agents)
+        with torch.no_grad():
+            summary1 = self.encode1(archive) # (worlds * agents, embed_size)
+            summary2, summary3 = self.recall(archive, summary1, bag1, bag2)
             sum2 = summary1 + summary2 # (worlds * agents, embed_size)
-            value = self.judge(sum2 + summary3).reshape(velocity.shape[:-1]) # (worlds, agents)
-            gradient = torch.autograd.grad(value.sum(), velocity)[0] # (worlds, agents, 2)
-        scores = gradient @ action_tensor.T # (worlds, agents, 9), how much each thrust raises the value
-        return scores.argmax(dim=-1), value.detach(), summary1.detach(), sum2.detach() # the last two are remembered
+            action = self.advantage(sum2 + summary3).argmax(dim=-1).reshape(lead) # (worlds, agents), the best action
+        return action, summary1, sum2 # the last two are remembered
     
 checkpoint_dir = os.path.join(os.path.dirname(__file__), 'checkpoints')
 checkpoint_stem = os.path.join(checkpoint_dir, 'checkpoint')

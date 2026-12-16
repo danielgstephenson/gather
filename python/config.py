@@ -39,19 +39,22 @@ charge_time = 15
 star_value = 10
 score_decay = 0.01
 
-observer_size = 7 # velocity 2, score 1, blade position 2, blade velocity 2
+observer_token_size = 7 # velocity 2, score 1, blade position 2, blade velocity 2
 star_token_size = 4 # offset 2, charge 1, seen 1
 boundary_token_size = 3 # offset 2, seen 1
 star_view_count = 4
+
+hold_time = 0.5 # the mean time an action stays in force (in seconds)
+action_noise = 0.2
+choice_stride = 10 # simulation steps between the steps at which a bot thinks and may get to choose
 
 world_count = 16000 # the number of worlds per simulation
 block_size = 500 # the number of simulation steps per block
 block_count = 12 # the number of blocks before a world is reset
 epoch_size = 1 # the number of blocks per epoch, after which the log and the checkpoint are written
 burn_in = 10 # the number of epochs before the first update of the target model
-target_interval = 5 # the number of epochs between target model updates, after the burn-in 
-horizon_interval = 5 # the number of epochs between horizon updates, after the burn-in
-stride = 8 # the number of simulation steps between samples
+target_interval = 1 # the number of epochs between target model updates, after the burn-in 
+horizon_interval = 10 # the number of epochs between horizon updates, after the burn-in
 
 horizon_start = 1.0 # the expected horizon when training begins (in seconds)
 horizon_max = 32.0 # the expected horizon the curriculum ends at (in seconds)
@@ -63,7 +66,10 @@ summary_width = 8 # number of memories pooled into one summary
 memory_stride1 = 100 # simulation steps between level 1 memories
 memory_stride2 = memory_stride1 * summary_width # simulation steps between level 2 memories
 memory_size = 16 # memories each agent can hold at each level
+
 assert memory_size >= summary_width + block_size // memory_stride1 # training reads a block's bags after it is played
+assert memory_stride1 % choice_stride == 0 # the bot must think on every step at which a memory is written
+assert block_size % choice_stride == 0 # and on the first step of every block
 
 action_vector_list = [[0.0,0.0]]
 for i in range(8):

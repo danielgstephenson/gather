@@ -3,13 +3,13 @@ from torch import Tensor
 from vectors import get_random_directions, get_random_vectors, magnitude
 from config import star_radius, blade_radius, charge_time, score_decay, \
     star_count, star_separation_max, star_separation_min, star_value, \
-    view_radius, agent_radius, move_power, agent_drag
+    view_radius, agent_radius, move_power, agent_drag, action_count
 from simulation import Simulation
 from observe import observe
 
 blade_reach = 100 # how far from its owner a blade can start
 max_score = star_value * star_count / (charge_time * score_decay) # the score a perfect collector would settle at
-near_star_share = 0.5 # share of resets that start the agent within view of a star
+near_star_share = 0.0 # share of resets that start the agent within view of a star
 
 def sample_star_layout(sim: Simulation) -> Tensor:
     spawn_radius = (sim.world_radius - star_radius)[:, None, None] # (worlds, 1, 1)
@@ -58,6 +58,8 @@ def reset(sim: Simulation, chosen: Tensor):
     score = max_score * torch.rand_like(sim.score) # (worlds, agents)
     sim.charge = torch.where(world, charge, sim.charge)
     sim.score = torch.where(world, score, sim.score)
+    random_action = torch.randint(0, action_count, sim.action.shape) # (worlds, agents), as if chosen some time ago
+    sim.action = torch.where(world, random_action, sim.action)
     sim.memory1.clear(chosen)
     sim.memory2.clear(chosen)
     sim.time[chosen] = 0
