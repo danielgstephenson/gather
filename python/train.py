@@ -131,8 +131,8 @@ log(f'start at epoch {epoch} | worlds: {world_count}, noise: {sim.action_noise},
 print('Training...')
 world_age = torch.randint(0, block_count, (sim.world_count,)) # blocks since each world was reset (staggered)
 block = 0 # blocks played in the current epoch
-net_total = 0.0
 r2_total = 0.0
+star_total = 0.0
 train_seconds = 0.0 # time spent on updates in the current epoch
 epoch_start = time.perf_counter()
 try:
@@ -143,7 +143,7 @@ try:
             r2 = train_on_block()
             r2_total += r2
             train_seconds += time.perf_counter() - train_start 
-            net_total += sim.rewards.mean().item() # points per second over the block
+            star_total += (sim.rewards > 0).float().mean().item() * 60 / time_step # stars collected per bot per minute
             world_age += 1
             done = world_age >= block_count
             full_share = (sim.charge >= 1).float().mean().item()
@@ -156,7 +156,7 @@ try:
                 choices = sim.rewards.numel() * block / choice_stride # the number of times a bot thought in the epoch
                 lean = sim.thrust.norm().item() / choices # 0 for no shared direction, 1 for one
                 sim.thrust.zero_()
-                message = f"epoch: {epoch} | horizon: {horizon:.4f}, full_share: {full_share:.4f}, net: {net_total / block:.4f}, "
+                message = f"epoch: {epoch} | horizon: {horizon:.4f}, stars: {star_total / block:.2f}, "
                 message += f"r2: {r2_total / block:.3f}, lean: {lean:.3f}, "
                 message += f"lr: {opt.param_groups[0]['lr']:.1e}, "
                 message += f"play: {play_seconds:.1f}s, train: {train_seconds:.1f}s"
@@ -168,9 +168,8 @@ try:
                 set_learning_rate()
                 save_checkpoint()
                 block = 0
-                net_total = 0.0
                 r2_total = 0.0
-                gain_total = 0.0
+                star_total = 0.0
                 train_seconds = 0.0
                 epoch_start = time.perf_counter() 
 except KeyboardInterrupt:

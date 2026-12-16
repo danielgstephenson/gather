@@ -42,9 +42,9 @@ def drift(sim: Simulation):
     sim.force[:, sim.rock_ids, :] += drift_force
 
 def charge(sim: Simulation):
-    agent_overlap = sim.overlap[:, sim.star_ids[:, None], sim.agent_ids[None, :]] > 0 # (worlds, stars, agents)
-    blade_overlap = sim.overlap[:, sim.star_ids[:, None], sim.blade_ids[None, :]] > 0 # (worlds, stars, blades)
-    overlap = agent_overlap | blade_overlap
+    reach = sim.collection_radius[:, :, None] + sim.radius[:, None, :] # (worlds, stars, orbs), how close an orb must come
+    touch = sim.distance[:, sim.star_ids] < reach # (worlds, stars, orbs)
+    overlap = touch[:, :, sim.agent_ids] | touch[:, :, sim.blade_ids] # (worlds, stars, agents), by the agent or its blade
     full = sim.charge >= 1
     drained = overlap.any(dim=2) & full # (worlds, stars)
     collected = overlap.sum(dim=2) == 1 # (worlds, stars)

@@ -2,7 +2,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 import torch
 from torch import Tensor
-from config import agent_drag, agent_radius, blade_drag, blade_radius, physics_dtype, rock_drag, star_radius
+from config import agent_drag, agent_radius, blade_drag, blade_radius, physics_dtype,  \
+    rock_drag, star_radius, star_separation_min, star_separation_max
 if TYPE_CHECKING:
     from simulation import Simulation
 
@@ -62,8 +63,10 @@ class Rock(Orb):
 
 class Star(Orb):
     def __init__(self, sim: Simulation):
-        super().__init__(sim, star_radius)
+        spread = (star_separation_max - star_separation_min) * torch.rand(sim.world_count, dtype=physics_dtype)
+        super().__init__(sim, (star_separation_min + spread) / 2) # (worlds,), half the distance it keeps from a like star
         self.sim.stars.append(self)
+        self.collection_radius = star_radius # how close an agent or blade must come to collect
 
 class Agent(Orb):
     def __init__(self, sim: Simulation):

@@ -11,7 +11,7 @@ from observe import Archive, observe
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn
 from memory import Ring, remember, get_bags
 from vectors import get_random_vectors, magnitude
-from bot import choose, push
+from choose import choose, push
 
 # Names are singular when indexed only by world and orb, and plural or collective when they also span time.
 # Plural for lists of indices like agent_ids, star_ids, blade_ids.
@@ -54,6 +54,7 @@ class Simulation:
         self.radius = self.per_world([o.radius for o in self.orbs]) # (worlds, orbs)
         self.inv_mass = self.per_world([1 / o.mass for o in self.orbs]) # (worlds, orbs)
         self.drag = torch.tensor([o.drag for o in self.orbs], dtype=physics_dtype) # (orbs,)
+        self.collection_radius = self.per_world([s.collection_radius for s in self.stars]) # (worlds, stars)
     def setup_collisions(self):
         n = len(self.orbs)
         mass_factor = self.inv_mass[:, :, None] + self.inv_mass[:, None, :] # (worlds, orbs, orbs)

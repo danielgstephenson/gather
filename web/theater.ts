@@ -1,4 +1,4 @@
-import { Application, Container } from 'pixi.js'
+import { Application, Container, Graphics } from 'pixi.js'
 import { Orb } from './orb/orb.js'
 import { agentColor, agentCount, bladeColor, rockCount, selfBladeColor, selfColor, starCount } from '../shared/params.js'
 import { Spring } from './spring.js'
@@ -23,7 +23,7 @@ export class Theater extends Container {
   springContainer = new Container()
   agentContainer = new Container()
   bladeContainer = new Container()
-  boundary: Orb
+  boundary: Graphics
   rocks: Rock[] = []
   stars: Star[] = []
   agents: Agent[] = []
@@ -43,7 +43,8 @@ export class Theater extends Container {
     this.app = app
     this.app.stage.addChild(this)
     this.visible = false
-    this.boundary = new Orb(this, 500, 'black')
+    this.boundary = new Graphics()
+    this.addChild(this.boundary)
     this.addChild(this.starContainer)
     this.addChild(this.rockContainer)
     this.addChild(this.springContainer)
@@ -69,12 +70,12 @@ export class Theater extends Container {
     }
     this.orbs = []
     this.links = []
-    this.boundary.setRadius(message.world_radius)
+    this.boundary.clear().circle(0, 0, message.world_radius).fill('black')
     message.orbs.forEach((orbInfo, i) => {
       const orb = unused[orbInfo.type].shift()
       if (orb == null) throw new Error(`init has more ${orbInfo.type} orbs than the theater built`)
       orb.id = i
-      orb.setRadius(orbInfo.radius)
+      if (orb instanceof Rock) orb.setRadius(orbInfo.radius)
       this.orbs.push(orb)
       if (orbInfo.owner != null) this.links.push([orbInfo.owner, i])
     })

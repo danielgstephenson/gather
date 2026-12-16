@@ -24,9 +24,9 @@ agent_count: int = params['agent_count']
 star_count: int = params['star_count']
 view_radius: float = params['view_radius']
 
-world_radius_min = 500
-world_radius_max = 600
-star_separation_min = 200
+world_radius_min = 800
+world_radius_max = 900
+star_separation_min = 100
 star_separation_max = 350
 
 agent_drag = 1.0
@@ -35,7 +35,7 @@ rock_drag = 0.5
 spring_power = 3
 move_power = 70
 max_speed = 200
-charge_time = 15
+charge_time = 30
 star_value = 10
 score_decay = 0.01
 
@@ -50,7 +50,7 @@ choice_stride = 10 # simulation steps between the steps at which a bot thinks an
 
 world_count = 16000 # the number of worlds per simulation
 block_size = 500 # the number of simulation steps per block
-block_count = 12 # the number of blocks before a world is reset
+block_count = 48 # the number of blocks before a world is reset
 epoch_size = 1 # the number of blocks per epoch, after which the log and the checkpoint are written
 burn_in = 10 # the number of epochs before the first update of the target model
 target_interval = 1 # the number of epochs between target model updates, after the burn-in 
@@ -62,10 +62,10 @@ horizon_step = 1.0 # the rate by which the expected horizon increases
 
 batch_size = 4000 # the number of samples per batch
 
-summary_width = 8 # number of memories pooled into one summary
-memory_stride1 = 100 # simulation steps between level 1 memories
+summary_width = 16 # number of memories pooled into one summary
+memory_stride1 = 50 # simulation steps between level 1 memories
 memory_stride2 = memory_stride1 * summary_width # simulation steps between level 2 memories
-memory_size = 16 # memories each agent can hold at each level
+memory_size = 32 # memories each agent can hold at each level
 
 assert memory_size >= summary_width + block_size // memory_stride1 # training reads a block's bags after it is played
 assert memory_stride1 % choice_stride == 0 # the bot must think on every step at which a memory is written

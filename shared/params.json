@@ -5,6 +5,6 @@
   "star_radius": 25,
   "rock_count": 0,
   "agent_count": 1,
-  "star_count": 2,
+  "star_count": 10,
   "view_radius": 100
 }
