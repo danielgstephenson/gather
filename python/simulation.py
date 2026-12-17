@@ -1,10 +1,7 @@
 from __future__ import annotations
 import torch
 from torch import Tensor
-from config import agent_count, device, max_speed, physics_dtype, rock_count, star_count, \
-    star_radius, time_step, world_radius_max, world_radius_min, action_tensor, \
-    observer_token_size, star_token_size, boundary_token_size, \
-    memory_stride1, memory_stride2, action_noise, hold_time, choice_stride
+from config import *
 from model import Bot
 from orb import Entity, Orb, Rock, Star, Agent, Blade
 from observe import Archive, observe
@@ -45,8 +42,8 @@ class Simulation:
         for _ in range(agent_count): Agent(self)
         self.rock_ids = torch.tensor([w.orb_index for w in self.rocks],dtype=torch.long)
         self.agent_ids = torch.tensor([a.orb_index for a in self.agents],dtype=torch.long)
-        self.star_ids = torch.tensor([b.orb_index for b in self.stars], dtype=torch.long)
-        self.blade_ids = torch.tensor([b.orb_index for b in self.blades], dtype=torch.long)
+        self.star_ids = torch.tensor([b.orb_index for b in self.stars],dtype=torch.long)
+        self.blade_ids = torch.tensor([b.orb_index for b in self.blades],dtype=torch.long)
     def label_orbs(self):
         self.is_self = torch.eye(agent_count, dtype=torch.bool) # (agents, agents), an agent does not see itself as another agent
         self.is_own_blade = self.agent_ids[None, :] == self.agent_ids[:, None] # (agents, blades), each agent's own blade
@@ -85,13 +82,16 @@ class Simulation:
         self.action = torch.zeros(self.world_count, agent_count, dtype=torch.long) # (worlds, agents), the action in force
     def setup_model(self):
         self.observation = observe(self) # each field is (worlds, agents, ...)
-        sizes = (self.observation.observer.shape[-1], self.observation.stars.shape[-1], self.observation.boundary.shape[-1])
-        assert sizes == (observer_token_size, star_token_size, boundary_token_size), sizes # config must agree with what observe produces
+        observation = self.observation
+        sizes = tuple(field.shape[-1] for field in (observation.observer, observation.stars, observation.boundary, observation.rocks))
+        expected = (observer_token_size, star_token_size, boundary_token_size, rock_token_size)
+        assert sizes == expected, sizes # config must agree with what observe produces
         self.model = Bot()
         self.archive = Archive(
             observer=self.get_buffer(self.observation.observer), # (worlds, agents, block_size, 7)
             boundary=self.get_buffer(self.observation.boundary), # (worlds, agents, block_size, 1, 3)
             stars=self.get_buffer(self.observation.stars), # (worlds, agents, block_size, star_view_count, 4)
+            rocks=self.get_buffer(self.observation.rocks), # (worlds, agents, block_size, rock_view_count, 6)
             position=self.get_buffer(self.observation.position), # (worlds, agents, block_size, 2)
             time=self.get_buffer(self.observation.time) # (worlds, agents, block_size, 1)
         )
@@ -101,8 +101,8 @@ class Simulation:
         self.thrust = torch.zeros(2) # the sum of the thrusts the model has chosen since this was last cleared
         self.cursor = 0
         self.step_count = 0 # steps taken since the simulation was built
-        self.memory1 = Ring(self, memory_stride1) # a level 1 token at every tick, read by level 2
-        self.memory2 = Ring(self, memory_stride2) # a level 2 token at every summary_width ticks, read by level 3
+        self.memories1 = Ring(self, ring_stride1) # a level 1 token at every tick, read by level 2
+        self.memories2 = Ring(self, ring_stride2) # a level 2 token at every window_width ticks, read by level 3
     def get_buffer(self, value: Tensor) -> Tensor:
         shape = (self.world_count, agent_count, self.block_size, *value.shape[2:]) # the value's shape, with a block dimension after agents
         return torch.zeros(shape, dtype=physics_dtype)

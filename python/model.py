@@ -4,8 +4,7 @@ import torch
 from torch import nn, Tensor
 from observe import Archive
 from memory import Bag, get_turn, turning_pairs
-from config import observer_token_size, star_token_size, boundary_token_size, \
-    view_radius, time_step, memory_stride1, memory_stride2, action_count
+from config import *
 
 class Pool(nn.Module): # one vector for each bag of tokens: attention with a single learned query
     def __init__(self, embed_size: int, heads: int):
@@ -67,15 +66,18 @@ class Bot(nn.Module):
         super().__init__()
         star_size = star_token_size - 1 # the seen flag is a mask, not a feature
         boundary_size = boundary_token_size - 1 # the same for the boundary
+        rock_size = rock_token_size - 1 # and for a rock
         self.observer_embed = nn.Sequential(
             nn.Linear(observer_token_size, embed_size), nn.SiLU(), nn.Linear(embed_size, embed_size))
-        self.star_embed = nn.Sequential(
-            nn.Linear(star_size + observer_token_size, embed_size), nn.SiLU(), nn.Linear(embed_size, embed_size))
         self.boundary_embed = nn.Sequential(
             nn.Linear(boundary_size + observer_token_size, embed_size), nn.SiLU(), nn.Linear(embed_size, embed_size))
+        self.star_embed = nn.Sequential(
+            nn.Linear(star_size + observer_token_size, embed_size), nn.SiLU(), nn.Linear(embed_size, embed_size))
+        self.rock_embed = nn.Sequential(
+            nn.Linear(rock_size + observer_token_size, embed_size), nn.SiLU(), nn.Linear(embed_size, embed_size))
         self.pool1 = Pool(embed_size, heads) # the tokens of one view into a summary
-        self.recall2 = Recall(embed_size, heads, memory_stride1) # recent memories into a summary, starting at zero
-        self.recall3 = Recall(embed_size, heads, memory_stride2) # the same over memories spaced further apart
+        self.recall2 = Recall(embed_size, heads, ring_stride1) # recent memories into a summary, starting at zero
+        self.recall3 = Recall(embed_size, heads, ring_stride2) # the same over memories spaced further apart
         self.value_head = nn.Sequential( # takes the sum of the summaries
             nn.Linear(embed_size, embed_size), nn.SiLU(),
             nn.Linear(embed_size, embed_size), nn.SiLU(),
@@ -86,6 +88,7 @@ class Bot(nn.Module):
         self.advantage_head = nn.Sequential( # takes the same sum, and gives a number for each action
             nn.Linear(embed_size, embed_size), nn.SiLU(),
             nn.Linear(embed_size, embed_size), nn.SiLU(), last)
+    # embed adds information about the observer to each token and pulls out whether it is hidden
     def embed(self, net: nn.Module, tokens: Tensor, observer: Tensor) -> tuple[Tensor, Tensor]:
         context = observer[:, None, :].expand(-1, tokens.shape[1], -1) # (batch, token_count, observer_size)
         features = torch.cat([tokens[..., :-1], context], dim=-1) # everything but the seen flag, then the observer
@@ -95,13 +98,15 @@ class Bot(nn.Module):
         observer = archive.observer.flatten(end_dim=-2) # (batch, observer_size)
         boundary = archive.boundary.flatten(end_dim=-3) # (batch, 1, 3)
         stars = archive.stars.flatten(end_dim=-3) # (batch, star_view_count, 4)
+        rocks = archive.rocks.flatten(end_dim=-3) # (batch, rock_view_count, 6)
         batch = observer.shape[0]
+        observer_token = self.observer_embed(observer)[:, None, :] # (batch, 1, embed_size)
         boundary_tokens, boundary_hidden = self.embed(self.boundary_embed, boundary, observer)
         star_tokens, star_hidden = self.embed(self.star_embed, stars, observer)
-        observer_token = self.observer_embed(observer)[:, None, :] # (batch, 1, embed_size)
-        tokens = torch.cat([observer_token, boundary_tokens, star_tokens], dim=1) # (batch, tokens, embed_size)
+        rock_tokens, rock_hidden = self.embed(self.rock_embed, rocks, observer)
+        tokens = torch.cat([observer_token, boundary_tokens, star_tokens, rock_tokens], dim=1) # (batch, tokens, embed_size)
         shown = torch.zeros(batch, 1, dtype=torch.bool) # the observer token is never hidden
-        hidden = torch.cat([shown, boundary_hidden, star_hidden], dim=1) # (batch, token_count)
+        hidden = torch.cat([shown, boundary_hidden, star_hidden, rock_hidden], dim=1) # (batch, token_count)
         return self.pack(self.pool1(tokens, hidden)) # (batch, embed_size)
     def recall(self, archive: Archive, summary1: Tensor, bag1: Bag, bag2: Bag) -> tuple[Tensor, Tensor]:
         position = archive.position.flatten(end_dim=-2) # (batch, 2)
@@ -136,7 +141,7 @@ class Bot(nn.Module):
             action = self.advantage(sum2 + summary3).argmax(dim=-1).reshape(lead) # (worlds, agents), the best action
         return action, summary1, sum2 # the last two are remembered
     
-checkpoint_dir = os.path.join(os.path.dirname(__file__), 'checkpoints')
+checkpoint_dir = os.path.join(os.path.dirname(__file__), 'checkpoints', 'backup 2026-12-16-F')
 checkpoint_stem = os.path.join(checkpoint_dir, 'checkpoint')
 checkpoint_path = checkpoint_stem + '.pt'
 os.makedirs(checkpoint_dir, exist_ok=True)

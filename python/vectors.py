@@ -1,7 +1,7 @@
 import torch
 import torch.nn.functional as F
 from torch import Tensor
-from config import physics_dtype
+from config import *
 
 def get_random_directions(*size: int)->Tensor:
     normals = torch.randn(*size, 2, dtype=physics_dtype)

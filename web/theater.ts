@@ -45,8 +45,8 @@ export class Theater extends Container {
     this.visible = false
     this.boundary = new Graphics()
     this.addChild(this.boundary)
-    this.addChild(this.starContainer)
     this.addChild(this.rockContainer)
+    this.addChild(this.starContainer)
     this.addChild(this.springContainer)
     this.addChild(this.agentContainer)
     this.addChild(this.bladeContainer)

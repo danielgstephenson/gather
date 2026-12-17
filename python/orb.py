@@ -2,8 +2,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 import torch
 from torch import Tensor
-from config import agent_drag, agent_radius, blade_drag, blade_radius, physics_dtype,  \
-    rock_drag, star_radius, star_separation_min, star_separation_max
+from config import *
 if TYPE_CHECKING:
     from simulation import Simulation
 

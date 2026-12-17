@@ -3,8 +3,8 @@
   "agent_radius": 15,
   "blade_radius": 10,
   "star_radius": 25,
-  "rock_count": 0,
   "agent_count": 1,
   "star_count": 10,
-  "view_radius": 100
+  "rock_count": 40,
+  "view_radius": 200
 }

@@ -2,7 +2,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 import torch
 from torch import Tensor
-from config import charge_time, max_speed, move_power, score_decay, spring_power, star_radius, star_value, time_step
+from config import *
 from vectors import get_random_vectors, magnitude
 if TYPE_CHECKING:
     from simulation import Simulation

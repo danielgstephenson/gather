@@ -3,7 +3,7 @@ os.environ.setdefault('GATHER_DEVICE', 'cpu')
 from model import load_checkpoint
 import json, queue, sys, threading, time
 import torch
-from config import time_step, action_tensor
+from config import *
 from simulation import Blade, Simulation, step
 from reset import reset
 

@@ -6,8 +6,7 @@ import copy
 from pathlib import Path
 from torch import Tensor
 from typing import Any
-from config import world_count, block_size, batch_size, block_count, epoch_size, time_step, \
-    horizon_start, horizon_max, horizon_step, burn_in, target_interval, horizon_interval, choice_stride
+from config import *
 from model import Bot, checkpoint_path, checkpoint_stem, load_checkpoint
 from observe import Archive
 from simulation import Simulation, step
@@ -88,32 +87,20 @@ def get_losses(model: Bot, archive: Archive, bag1: Bag, bag2: Bag, action: Tenso
 def get_batch_bags(steps: Tensor) -> tuple[Bag, Bag]: # the bags each sample had when it was played
     world, agent, step = torch.unravel_index(steps, sim.rewards.shape)
     step_count = sim.step_count - sim.block_size + step # the step each sample was observed at
-    return sim.memory1.read(world, agent, step_count), sim.memory2.read(world, agent, step_count)
+    return sim.memories1.read(world, agent, step_count), sim.memories2.read(world, agent, step_count)
 
 def get_samples(buffer: Tensor, steps: Tensor) -> Tensor:
     return buffer.flatten(end_dim=2)[steps] # (samples, ...), with worlds, agents and steps merged
 
 def train_on_block() -> float:
     steps = sim.opportunities.flatten().nonzero().squeeze(-1) # (samples,), the steps at which the bot could choose
-    samples = Archive(
-        observer=get_samples(sim.archive.observer, steps),
-        boundary=get_samples(sim.archive.boundary, steps),
-        stars=get_samples(sim.archive.stars, steps),
-        position=get_samples(sim.archive.position, steps),
-        time=get_samples(sim.archive.time, steps),
-    )
+    samples = Archive(*(get_samples(buffer, steps) for buffer in sim.archive)) # every field, at those steps
     targets = get_targets().flatten()[steps] # (samples,)
     actions = sim.actions.flatten()[steps] # (samples,), the action in force at each
     value_total, action_total = 0.0, 0.0
     batches = torch.randperm(targets.shape[0]).split(batch_size)
     for batch in batches:
-        batch_archive = Archive(
-            observer=samples.observer[batch],
-            boundary=samples.boundary[batch],
-            stars=samples.stars[batch],
-            position=samples.position[batch],
-            time=samples.time[batch],
-        )
+        batch_archive = Archive(*(field[batch] for field in samples))
         bags = get_batch_bags(steps[batch])
         value_loss, action_loss = get_losses(model, batch_archive, *bags, actions[batch], targets[batch])
         opt.zero_grad()
