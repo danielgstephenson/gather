@@ -1,13 +1,11 @@
-import os
 import time
 import torch
-import shutil
 import copy
 from pathlib import Path
 from torch import Tensor
-from typing import Any
 from config import *
-from model import Bot, checkpoint_path, checkpoint_stem, load_checkpoint
+from bot import Bot
+from checkpoint import checkpoint_path, load_checkpoint, save_checkpoint
 from observe import Archive
 from simulation import Simulation, step
 from reset import reset
@@ -38,20 +36,6 @@ def set_learning_rate(): # held while the horizon climbs, then halved every half
     for group in opt.param_groups:
         group['lr'] = max(learning_rate_min, learning_rate * 0.5 ** halvings)
 
-def save_checkpoint():
-    checkpoint: dict[str, Any] = {
-        'model': model.state_dict(),
-        'target_model': target_model.state_dict(),
-        'opt': opt.state_dict(),
-        'epoch': epoch,
-        'horizon': horizon,
-    }
-    temp_path = checkpoint_path + '.tmp'
-    torch.save(checkpoint, temp_path)
-    os.replace(temp_path, checkpoint_path)
-    if epoch % 10 == 0:
-        shutil.copy(checkpoint_path, f'{checkpoint_stem}.{epoch}.pt') # keep every tenth epoch
-
 checkpoint = load_checkpoint(model, sim.device)
 if checkpoint is not None:
     print(f'Loaded checkpoint from {checkpoint_path}')
@@ -62,7 +46,7 @@ if checkpoint is not None:
     horizon = checkpoint['horizon']
     target_model.load_state_dict(checkpoint.get('target_model', checkpoint['model']))
 if checkpoint is None:
-    save_checkpoint()
+    save_checkpoint(model, target_model, opt, epoch, horizon)
 
 set_learning_rate()
 
@@ -77,7 +61,7 @@ def get_targets() -> Tensor:
     return targets # the discounted gain in score from every step
 
 def get_losses(model: Bot, archive: Archive, bag1: Bag, bag2: Bag, action: Tensor, target: Tensor) -> tuple[Tensor, Tensor]:
-    summary = model.summarize(archive, bag1, bag2) # (batch, embed_size)
+    summary = model.summarize(archive, bag1, bag2) # a bundle, (batch, ...)
     value = model.judge(summary) # (batch,)
     advantage = model.advantage(summary).gather(-1, action[:, None]).squeeze(-1) # (batch,), of the action in force
     value_loss = (target - value).square().mean() # the value alone, as before
@@ -153,7 +137,7 @@ try:
                 if epoch >= burn_in and (epoch - burn_in) % horizon_interval == 0:
                     horizon = min(horizon_max, horizon + horizon_step) # the horizon is raised every few epochs
                 set_learning_rate()
-                save_checkpoint()
+                save_checkpoint(model, target_model, opt, epoch, horizon)
                 block = 0
                 r2_total = 0.0
                 star_total = 0.0
@@ -161,6 +145,6 @@ try:
                 epoch_start = time.perf_counter() 
 except KeyboardInterrupt:
     print('\nKeyboardInterrupt detected. Saving checkpoint...')
-    save_checkpoint()
+    save_checkpoint(model, target_model, opt, epoch, horizon)
     print('Checkpoint saved.')
-    raise
+    raise

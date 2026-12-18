@@ -4,7 +4,7 @@ from math import log
 from typing import NamedTuple
 import torch
 from torch import nn, Tensor
-from memory2 import Bag
+from memory import Bag
 from equivariance import Bundle, Gate, Mix
 from config import *
 
@@ -109,7 +109,7 @@ class Recall(nn.Module): # attention over a bag of memories
     #   time: (batch, 1), the present time. Only differences are used.
     # Output: a bundle of (batch, scalar_count) and (batch, vector_count)
     def forward(self, present: Bundle, memories: Bag, position: Tensor, time: Tensor) -> Bundle:
-        summaries = Bundle(memories.scalars, memories.vectors) # what each memory holds, without its tags
+        summaries = memories.summaries # what each memory holds, without its tags
         gap = self.get_gap(memories, position, time) # where and when each memory was made, relative to the present
         query = self.get_query(present) # what each head asks for
         keys = self.get_keys(summaries, gap) # what each memory is matched by

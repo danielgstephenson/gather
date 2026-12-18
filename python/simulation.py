@@ -2,7 +2,7 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 from config import *
-from model import Bot
+from bot import Bot
 from orb import Entity, Orb, Rock, Star, Agent, Blade
 from observe import Archive, observe
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn
@@ -101,8 +101,9 @@ class Simulation:
         self.thrust = torch.zeros(2) # the sum of the thrusts the model has chosen since this was last cleared
         self.cursor = 0
         self.step_count = 0 # steps taken since the simulation was built
-        self.memories1 = Ring(self, ring_stride1) # a level 1 token at every tick, read by level 2
-        self.memories2 = Ring(self, ring_stride2) # a level 2 token at every window_width ticks, read by level 3
+        counts = (self.model.scalar_count, self.model.vector_count) # what a summary holds
+        self.memories1 = Ring(self.world_count, *counts, ring_stride1) # a level 1 token at every tick
+        self.memories2 = Ring(self.world_count, *counts, ring_stride2) # a level 2 token at every window_width ticks
     def get_buffer(self, value: Tensor) -> Tensor:
         shape = (self.world_count, agent_count, self.block_size, *value.shape[2:]) # the value's shape, with a block dimension after agents
         return torch.zeros(shape, dtype=physics_dtype)

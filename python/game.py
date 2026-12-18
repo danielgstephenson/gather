@@ -1,6 +1,6 @@
 import os
 os.environ.setdefault('GATHER_DEVICE', 'cpu')
-from model import load_checkpoint
+from checkpoint import load_checkpoint
 import json, queue, sys, threading, time
 import torch
 from config import *
@@ -104,4 +104,4 @@ if __name__ == "__main__":
     try:
         main()
     except (KeyboardInterrupt, BrokenPipeError):
-        pass
+        pass

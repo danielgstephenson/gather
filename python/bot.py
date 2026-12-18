@@ -1,9 +1,9 @@
-# The model that respects a global turn. It is built beside model.py and will replace it.
+# The model. Its values do not change under a global turn, and its choice of thrust turns with the world.
 
 import torch
 from torch import nn, Tensor
 from observe import Archive
-from memory2 import Bag
+from memory import Bag
 from recall import Recall
 from equivariance import Bundle, EquivariantBlock, EquivariantPool, Mix
 from equivariance import add, concat, get_invariants, pack, split
@@ -53,6 +53,7 @@ class ThrustHead(nn.Module): # one number for each thrust, which follows a globa
 class Bot(nn.Module):
     def __init__(self, scalar_count: int = 32, vector_count: int = 16, heads: int = 4, narrow_count: int = 4):
         super().__init__()
+        self.scalar_count, self.vector_count = scalar_count, vector_count # what a summary holds, for the rings
         counts = (scalar_count, vector_count, narrow_count) # what every block gives, and how many vectors it compares
         observer_vector_count = (observer_token_size - observer_scalar_count) // 2
         star_vector_count = (star_token_size - 1 - star_scalar_count) // 2 # the seen flag is a mask, not a feature

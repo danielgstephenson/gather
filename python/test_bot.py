@@ -6,7 +6,7 @@ import torch
 from torch import Tensor
 from config import *
 from equivariance import Bundle, join, pack, turn
-from memory2 import Bag, Ring
+from memory import Bag, Ring
 from bot import Bot
 from observe import Archive
 from reset import reset
@@ -84,14 +84,14 @@ def make_memories(stride: int) -> Bag: # memories made at random places and time
     hidden = torch.rand(batch, width) < 0.3
     hidden[: batch // 10] = True # some rows with nothing to recall
     stored = pack(Bundle(torch.randn(batch, width, 32), torch.randn(batch, width, 16, dtype=torch.cfloat)))
-    return Bag(scalars=stored.scalars, vectors=stored.vectors,
+    return Bag(summaries=stored,
                position=position[:, None, :] + 300 * torch.randn(batch, width, 2),
                time=time[:, None, :] - stride * time_step * width * torch.rand(batch, width, 1),
                hidden=hidden)
 
 def turn_memories(memories: Bag, angle: float) -> Bag: # the same memories after a global turn by the angle
-    vectors = turn(Bundle(memories.scalars, memories.vectors), angle).vectors
-    return memories._replace(vectors=vectors, position=turn_tokens(memories.position, 0, angle, flagged=False))
+    position = turn_tokens(memories.position, 0, angle, flagged=False)
+    return memories._replace(summaries=turn(memories.summaries, angle), position=position)
 
 def recall(archive: Archive, memories1: Bag, memories2: Bag) -> Tensor: # both recalled summaries, as real numbers
     summary2, summary3 = bot.recall(archive, bot.encode1(archive), memories1, memories2)
@@ -127,14 +127,17 @@ check('recall: notices a turn of the second bag alone',
 
 def noisy(memories: Bag) -> Bag: # anything at all in the hidden memories
     mask = memories.hidden[..., None]
-    return memories._replace(scalars=torch.where(mask, torch.randn_like(memories.scalars), memories.scalars),
-                        vectors=torch.where(mask, torch.randn_like(memories.vectors), memories.vectors),
+    scalars, vectors = memories.summaries
+    summaries = Bundle(torch.where(mask, torch.randn_like(scalars), scalars),
+                       torch.where(mask, torch.randn_like(vectors), vectors))
+    return memories._replace(summaries=summaries,
                         position=torch.where(mask, torch.randn_like(memories.position), memories.position),
                         time=torch.where(mask, torch.randn_like(memories.time), memories.time))
 
 def shuffled(memories: Bag) -> Bag: # the same memories in another order
     order = torch.randperm(width)
-    return Bag(*(field[:, order] for field in memories))
+    summaries = Bundle(memories.summaries.scalars[:, order], memories.summaries.vectors[:, order])
+    return Bag(summaries, memories.position[:, order], memories.time[:, order], memories.hidden[:, order])
 
 check('recall: ignores what a hidden memory holds',
       close(recall(archive, noisy(memories1), noisy(memories2)), recalled))
@@ -170,12 +173,13 @@ last = memory_size + 5 # more ticks than the ring has slots, so the oldest are o
 for tick in range(last + 1):
     ring.write(tick * stride, *made_at(tick))
 memories = ring.read_all(last * stride + 1) # just after the last memory was written
-check('ring: a bag is a window of memories', memories.scalars.shape == (batch, window_width, 32)
-      and memories.vectors.shape == (batch, window_width, 16) and memories.vectors.is_complex()
+check('ring: a bag is a window of memories', memories.summaries.scalars.shape == (batch, window_width, 32)
+      and memories.summaries.vectors.shape == (batch, window_width, 16) and memories.summaries.vectors.is_complex()
       and not bool(memories.hidden.any()))
 def holds(memories: Bag, k: int, tick: int) -> bool: # whether the bag's memory k is the one made at the tick
     made, place, when = made_at(tick)
-    return (close(memories.scalars[:, k], made.scalars) and close(memories.vectors[:, k], made.vectors)
+    kept = memories.summaries
+    return (close(kept.scalars[:, k], made.scalars) and close(kept.vectors[:, k], made.vectors)
             and close(memories.position[:, k], place.flatten(end_dim=1))
             and close(memories.time[:, k], when.flatten(end_dim=1)))
 
@@ -204,7 +208,7 @@ ring.hidden[:] = turned_ring.hidden # undo the clearing
 memories, turned = ring.read_all(last * stride + 1), turned_ring.read_all(last * stride + 1)
 expected = turn_memories(memories, 1.0)
 check('ring: writing turned summaries gives the turned bag',
-      close(turned.vectors, expected.vectors) and close(turned.position, expected.position))
+      close(turned.summaries.vectors, expected.summaries.vectors) and close(turned.position, expected.position))
 check('recall: reads the bags of a ring, and follows a global turn of them',
       close(recall(turn_archive(archive, 1.0), turned, turned), turned_levels(recall(archive, memories, memories), 1.0))
       and differ(recall(archive, memories, memories), torch.zeros(())))
