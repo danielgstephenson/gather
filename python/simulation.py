@@ -83,8 +83,10 @@ class Simulation:
     def setup_model(self):
         self.observation = observe(self) # each field is (worlds, agents, ...)
         observation = self.observation
-        sizes = tuple(field.shape[-1] for field in (observation.observer, observation.stars, observation.boundary, observation.rocks))
-        expected = (observer_token_size, star_token_size, boundary_token_size, rock_token_size)
+        tokens = observation[:-2] # every field but the position and the time
+        sizes = tuple(field.shape[-1] for field in tokens) # in the order of the archive's fields
+        expected = (observer_token_size, boundary_token_size, star_token_size, rock_token_size)
+        expected = (*expected, other_agent_token_size)
         assert sizes == expected, sizes # config must agree with what observe produces
         self.model = Bot()
         self.archive = Archive(
@@ -92,6 +94,7 @@ class Simulation:
             boundary=self.get_buffer(self.observation.boundary), # (worlds, agents, block_size, 1, 3)
             stars=self.get_buffer(self.observation.stars), # (worlds, agents, block_size, star_view_count, 4)
             rocks=self.get_buffer(self.observation.rocks), # (worlds, agents, block_size, rock_view_count, 6)
+            other_agents=self.get_buffer(self.observation.other_agents), # (..., other_agent_view_count, 9)
             position=self.get_buffer(self.observation.position), # (worlds, agents, block_size, 2)
             time=self.get_buffer(self.observation.time) # (worlds, agents, block_size, 1)
         )

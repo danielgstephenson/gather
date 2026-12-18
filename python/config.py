@@ -41,16 +41,19 @@ score_decay = 0.01
 
 # every token holds its scalars first, then its vectors as pairs, then the seen flag if it has one
 observer_token_size = 7 # score 1, velocity 2, blade position 2, blade velocity 2
-star_token_size = 4 # charge 1, offset 2, seen 1
-rock_token_size = 6 # radius 1, offset 2, velocity 2, seen 1
-boundary_token_size = 3 # offset 2, seen 1
 observer_scalar_count = 1 # how many of a token's leading numbers are scalars
+star_token_size = 4 # charge 1, offset 2, seen 1
 star_scalar_count = 1
+rock_token_size = 6 # radius 1, offset 2, velocity 2, seen 1
 rock_scalar_count = 1
+boundary_token_size = 3 # offset 2, seen 1
 boundary_scalar_count = 0
+other_agent_token_size = 9 # offset 2, velocity 2, blade offset 2, blade velocity 2, seen 1
+other_agent_scalar_count = 0
 
 star_view_count = 4
 rock_view_count = 8
+other_agent_view_count = 4 # a placeholder: how many other agents an agent can attend to
 
 hold_time = 0.5 # the mean time an action stays in force (in seconds)
 action_noise = 0.2

@@ -22,6 +22,7 @@ def turn_archive(archive: Archive, angle: float) -> Archive: # the same observat
         boundary=turn_tokens(archive.boundary, boundary_scalar_count, angle),
         stars=turn_tokens(archive.stars, star_scalar_count, angle),
         rocks=turn_tokens(archive.rocks, rock_scalar_count, angle),
+        other_agents=turn_tokens(archive.other_agents, other_agent_scalar_count, angle),
         position=turn_tokens(archive.position, 0, angle, flagged=False),
         time=archive.time)
 
@@ -101,6 +102,46 @@ if __name__ == '__main__':
     check('rocks: the second vector is the velocity', close(rocks.vectors[..., 1][seen], velocity[seen]))
     check('rocks: a hidden token is all zeros', bool((archive.rocks[rock_hidden] == 0).all()))
 
+    # the other agents, each with its blade
+    others, other_hidden = read(archive.other_agents, other_agent_scalar_count)
+    slots = min(other_agent_view_count, agent_count - 1) # the tokens that can hold another agent
+    check('other agents: no scalars and 4 vectors', others.scalars.shape[-1] == 0 and others.vectors.shape[-1] == 4)
+    check('other agents: as many tokens as the view count', archive.other_agents.shape[2] == other_agent_view_count)
+    check('other agents: a hidden token is all zeros', bool((archive.other_agents[other_hidden] == 0).all()))
+    check('other agents: a token beyond the number of agents is hidden', bool(other_hidden[..., slots:].all()))
+    if agent_count == 1:
+        check('other agents: an agent alone in its world sees none', bool(other_hidden.all()))
+    else:
+        def from_observer(vectors: Tensor) -> Tensor: # (worlds, observers, others, 2), to each other's orb
+            return vectors[:, None, :, :] - own_position[:, :, None, :]
+        to_agent = from_observer(sim.position[:, sim.agent_ids])
+        to_blade = from_observer(sim.position[:, sim.blade_ids])
+        agent_edge, blade_edge = to_agent.norm(dim=-1) - agent_radius, to_blade.norm(dim=-1) - blade_radius
+        edge = torch.minimum(agent_edge, blade_edge) # (worlds, observers, others), to the nearer of the two
+        edge[:, torch.arange(agent_count), torch.arange(agent_count)] = float('inf') # not itself
+        order = edge.argsort(dim=-1)[..., :slots] # (worlds, observers, slots)
+        seen = torch.take_along_dim(edge, order, dim=-1) < view_radius
+        def pick(vectors: Tensor) -> Tensor: # the same others, in the same order, as complex numbers
+            return as_complex(torch.take_along_dim(vectors, order[..., None].expand(*order.shape, 2), dim=2))
+        def spread(vectors: Tensor) -> Tensor: # (worlds, others, 2) to (worlds, observers, others, 2)
+            return vectors[:, None].expand(-1, agent_count, -1, -1)
+        shown = others.vectors[:, :, :slots]
+        check('other agents: hidden exactly when no part of the agent or its blade is in view',
+              bool((other_hidden[..., :slots] == ~seen).all()) and bool(seen.any()))
+        check('other agents: the first vector is the offset to the agent',
+              close(shown[..., 0][seen], pick(to_agent / view_radius)[seen]))
+        check('other agents: the second vector is its velocity',
+              close(shown[..., 1][seen], pick(spread(sim.velocity[:, sim.agent_ids]) / max_speed)[seen]))
+        check('other agents: the third vector is the offset to its blade',
+              close(shown[..., 2][seen], pick(to_blade / view_radius)[seen]))
+        check('other agents: the fourth vector is the velocity of its blade',
+              close(shown[..., 3][seen], pick(spread(sim.velocity[:, sim.blade_ids]) / max_speed)[seen]))
+        check('other agents: an agent is never one of its own others', # its own offset would be zero
+              bool((shown[..., 0].abs()[~other_hidden[..., :slots]] > 0).all()))
+        by_blade = seen & (torch.take_along_dim(agent_edge, order, dim=-1) >= view_radius)
+        check(f'other agents: shown by the blade alone in {int(by_blade.sum())} cases, with the agent out of view',
+              bool((~other_hidden[..., :slots])[by_blade].all()))
+
     # the boundary
     boundary, boundary_hidden = read(archive.boundary, boundary_scalar_count)
     gap = sim.world_radius[:, None] - own_position.norm(dim=-1) # (worlds, agents), from the agent to the boundary
@@ -119,6 +160,7 @@ if __name__ == '__main__':
           close(turned.observer[..., 0], archive.observer[..., 0])
           and close(turned.stars[..., [0, -1]], archive.stars[..., [0, -1]])
           and close(turned.rocks[..., [0, -1]], archive.rocks[..., [0, -1]])
+          and close(turned.other_agents[..., -1], archive.other_agents[..., -1])
           and close(turned.boundary[..., -1], archive.boundary[..., -1]) and close(turned.time, archive.time))
     check('a turned archive keeps every magnitude',
           close(turned.position.norm(dim=-1), archive.position.norm(dim=-1))
