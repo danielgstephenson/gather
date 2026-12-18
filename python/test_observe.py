@@ -6,7 +6,7 @@ import torch
 from torch import Tensor
 from config import *
 from equivariance import join, turn
-from model2 import read
+from bot import read
 from observe import Archive, observe
 from reset import reset
 from simulation import Simulation, step

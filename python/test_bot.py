@@ -1,5 +1,5 @@
 # Checks that the new model respects a global turn. It covers encode1, recall, the rings and the heads.
-# Run it with no arguments: python test_model2.py
+# Run it with no arguments: python test_bot.py
 
 import math
 import torch
@@ -7,7 +7,7 @@ from torch import Tensor
 from config import *
 from equivariance import Bundle, join, pack, turn
 from memory2 import Bag, Ring
-from model2 import Bot
+from bot import Bot
 from observe import Archive
 from reset import reset
 from simulation import Simulation, step
@@ -103,7 +103,7 @@ def turned_levels(levels: Tensor, angle: float) -> Tensor: # what recall gives, 
 memories1, memories2 = make_memories(ring_stride1), make_memories(ring_stride2)
 check('recall: starts at zero', bool((recall(archive, memories1, memories2) == 0).all()))
 for part in (bot.recall2, bot.recall3): # wake the layers that start at zero, or every check below would pass on zeros
-    for layer in (part.ask, part.out, part.ask_way, part.out_way):
+    for layer in (part.query_present_scalars, part.out_scalars, part.query_vectors, part.out_vectors):
         torch.nn.init.normal_(layer.weight, std=0.1)
 recalled = recall(archive, memories1, memories2)
 summary2, summary3 = bot.recall(archive, summary, memories1, memories2)

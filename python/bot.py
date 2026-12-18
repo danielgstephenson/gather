@@ -1,11 +1,11 @@
 # The model that respects a global turn. It is built beside model.py and will replace it.
 
-from math import log
 import torch
 from torch import nn, Tensor
 from observe import Archive
 from memory2 import Bag
-from equivariance import Bundle, EquivariantBlock, EquivariantPool, Gate, Mix
+from recall import Recall
+from equivariance import Bundle, EquivariantBlock, EquivariantPool, Mix
 from equivariance import add, concat, get_invariants, pack, split
 from config import *
 
@@ -15,87 +15,6 @@ def read(tokens: Tensor, scalar_count: int, flagged: bool = True) -> tuple[Bundl
     body = tokens[..., :-1] if flagged else tokens # everything but the seen flag
     hidden = tokens[..., -1] < 0.5 if flagged else torch.zeros(tokens.shape[:-1], dtype=torch.bool)
     return split(body, scalar_count), hidden
-
-time_pairs = window_width // 2 # pairs of a query or key that turn with time: the waves that fit a full bag
-still_pairs = 10 # pairs that do not turn, for matching on content alone
-way_count = 8 # vectors of a query or key, for matching on direction
-bump_count = 8 # smooth bumps over distance, for matching on how far away a memory was made
-bump_scale = 25.0 # the distance below which the bumps are evenly spaced; beyond it their spacing grows with distance
-bump_limit = log(1 + 2 * world_radius_max / bump_scale) # the squashed distance across the largest world
-bump_step = bump_limit / (bump_count - 1) # between neighbouring bumps, and the width of each
-bump_centers = torch.arange(bump_count) * bump_step # (bump_count,), in squashed distance
-time_waves = 2 * torch.pi * torch.arange(1, time_pairs + 1) / window_width # (time_pairs,), radians per slot of time
-
-# Input: a distance in world units, (..., 1)
-# Output: the height of each bump at that distance, (..., bump_count), each between 0 and 1
-def get_bumps(distance: Tensor) -> Tensor:
-    squashed = torch.log1p(distance / bump_scale) # even steps here are growing steps in distance
-    return torch.exp(-0.5 * ((squashed - bump_centers) / bump_step) ** 2)
-
-class Recall(nn.Module): # attention over a bag of memories
-    def __init__(self, scalar_count: int, vector_count: int, heads: int, stride: int): # stride: steps between memories
-        super().__init__()
-        self.heads, self.stride = heads, stride
-        self.key_size = 2 * (time_pairs + still_pairs) # the pairs that turn with time, then the rest
-        query_size = self.key_size + bump_count # a query also says how far away it would like a memory to be
-        scale = self.key_size ** -0.5
-        self.base = nn.Parameter(scale * torch.randn(heads, query_size)) # the query before the present adds to it
-        self.ask = nn.Linear(scalar_count, heads * query_size) # what the present's scalars add to the query
-        self.ask_way = Mix(vector_count, heads * way_count) # the query's vectors, from the present's vectors
-        self.key = nn.Linear(scalar_count, self.key_size) # what each memory is matched by, shared by the heads
-        self.key_way = Mix(vector_count, way_count) # the key's vectors, from the memory's vectors
-        self.offset_way = Gate(bump_count, way_count) # how the direction to a memory enters each of the key's vectors
-        self.blank = nn.Parameter(scale * torch.randn(self.key_size)) # the key of "no memory"
-        self.out = nn.Linear(heads * (scalar_count + 1), scalar_count) # reads each head's pooled scalars and age
-        self.out_way = Mix(heads * (vector_count + 1), vector_count) # reads each head's pooled vectors and offset
-        for layer in (self.ask, self.out): # the present starts with no say in the query, and the result at zero
-            nn.init.zeros_(layer.weight)
-            nn.init.zeros_(layer.bias)
-        for mix in (self.ask_way, self.out_way): # a query has no vectors of its own, so that part starts silent
-            nn.init.zeros_(mix.weight)
-    # Inputs:
-    #   present: the present summary, from which the query is made: (batch, scalar_count) and (batch, vector_count)
-    #   memories: a bag of memories, each a past summary tagged with where and when it was made, (batch, width, ...)
-    #   position: (batch, 2), where the bot is at present. It is absolute, but only differences are used.
-    #   time: (batch, 1), The present time. Only differences are used.
-    # Output: a bundle of (batch, scalar_count) and (batch, vector_count)
-    def forward(self, present: Bundle, memories: Bag, position: Tensor, time: Tensor) -> Bundle:
-        batch, width = memories.hidden.shape
-        summaries = Bundle(memories.scalars, memories.vectors) # the content of each memory, without its tags
-        offset = memories.position - position[:, None, :] # (batch, width, 2), to where each memory was made, a vector
-        distance = offset.norm(dim=-1, keepdim=True) # (batch, width, 1), a scalar
-        slots = (time[:, None, :] - memories.time) / (self.stride * time_step) # (batch, width, 1), memories ago
-        bumps = get_bumps(distance) # (batch, width, bump_count)
-        offset = torch.complex(offset[..., 0], offset[..., 1]) / view_radius # (batch, width), complex
-        direction = offset / offset.abs().clamp(min=1e-6) # (batch, width), a unit complex number, or zero
-
-        query = self.base + self.ask(present.scalars).view(batch, self.heads, -1) # (batch, heads, query_size)
-        query_key, query_far = query[..., :self.key_size], query[..., self.key_size:] # the last part is for the bumps
-        query_way = self.ask_way(present.vectors).view(batch, self.heads, way_count) # (batch, heads, way_count)
-
-        keys = self.key(summaries.scalars) # (batch, width, key_size)
-        turning = keys[..., :2 * time_pairs].unflatten(-1, (time_pairs, 2)) # (batch, width, time_pairs, 2)
-        turning = torch.complex(turning[..., 0], turning[..., 1]) # each pair read as one complex number
-        angle = slots * time_waves # (batch, width, time_pairs), each wave's angle for the time since the memory
-        turning = turning * torch.polar(torch.ones_like(angle), angle) # only differences in time enter
-        keys = torch.cat([torch.view_as_real(turning).flatten(start_dim=-2), keys[..., 2 * time_pairs:]], dim=-1)
-        toward = direction[..., None] * self.offset_way(bumps) # (batch, width, way_count), the direction to each memory
-        keys_way = self.key_way(summaries.vectors) + toward # (batch, width, way_count)
-
-        match = keys @ query_key.transpose(1, 2) # (batch, width, heads), on content and on time
-        far = bumps @ query_far.transpose(1, 2) # (batch, width, heads), on how far away the memory was made
-        way = (keys_way.conj() @ query_way.transpose(1, 2)).real # (batch, width, heads), on which way: turns cancel
-        hidden = memories.hidden[:, :, None] # (batch, width, 1)
-        scores = (match + far + way).masked_fill(hidden, float('-inf')) # hidden memories get no weight
-        blank = (query_key @ self.blank)[:, None, :] # (batch, 1, heads)
-        weights = (torch.cat([scores, blank], dim=1) / self.key_size ** 0.5).softmax(dim=1)[:, :width]
-        weights = weights.transpose(1, 2) # (batch, heads, width), summing to less than 1 over the memories
-
-        age = slots / width # (batch, width, 1), 1 after a full bag
-        scalars = weights @ torch.cat([summaries.scalars, age], dim=-1) # (batch, heads, scalar_count + 1)
-        vectors = torch.cat([summaries.vectors, offset[..., None]], dim=-1) # (batch, width, vector_count + 1)
-        vectors = weights.to(vectors.dtype) @ vectors # (batch, heads, vector_count + 1), with real weights
-        return Bundle(self.out(scalars.flatten(start_dim=1)), self.out_way(vectors.flatten(start_dim=1)))
 
 thrusts = torch.complex(action_tensor[1:, 0], action_tensor[1:, 1]) # (actions - 1,), each a unit complex number
 assert not action_tensor[0].any() # the first action is to stop, and every other is a thrust
@@ -116,6 +35,8 @@ class InvariantHead(nn.Module): # numbers that a global turn leaves alone, from 
     def forward(self, bundle: Bundle) -> Tensor: # (batch, size_out)
         invariants = get_invariants(self.narrow(bundle.vectors)) # (batch, narrow_count ** 2)
         return self.net(torch.cat([bundle.scalars, invariants], dim=-1))
+    def __call__(self, bundle: Bundle) -> Tensor: # gives a call the types of forward
+        return super().__call__(bundle)
 
 class ThrustHead(nn.Module): # one number for each thrust, which follows a global turn from one thrust to the next
     def __init__(self, scalar_count: int, vector_count: int):
@@ -126,6 +47,8 @@ class ThrustHead(nn.Module): # one number for each thrust, which follows a globa
         along = bundle.vectors[:, None, :] * thrusts.conj()[:, None] # (batch, actions - 1, vector_count), complex
         scalars = bundle.scalars[:, None, :].expand(-1, along.shape[1], -1) # (batch, actions - 1, scalar_count)
         return self.net(torch.cat([scalars, along.real, along.imag], dim=-1)).squeeze(-1)
+    def __call__(self, bundle: Bundle) -> Tensor: # gives a call the types of forward
+        return super().__call__(bundle)
 
 class Bot(nn.Module):
     def __init__(self, scalar_count: int = 32, vector_count: int = 16, heads: int = 4, narrow_count: int = 4):

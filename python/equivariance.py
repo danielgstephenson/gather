@@ -65,8 +65,10 @@ class Mix(nn.Module): # a linear map on vectors with complex weights and no bias
         self.weight = nn.Parameter(scale * torch.randn(count_out, count_in, 2)) # pairs of reals, read as complex
     def forward(self, vectors: Tensor) -> Tensor: # (..., count_in) complex in, (..., count_out) complex out
         return vectors @ torch.view_as_complex(self.weight).T
+    def __call__(self, vectors: Tensor) -> Tensor: # gives a call the types of forward
+        return super().__call__(vectors)
 
-class Gate(nn.Module): # returns one complex number for each vector channel, made from scalars
+class Gate(nn.Module): # returns one complex number per each vector channel
     def __init__(self, scalar_count: int, vector_count: int):
         super().__init__()
         self.linear = nn.Linear(scalar_count, 2 * vector_count) # a real and an imaginary part for each channel
@@ -76,6 +78,8 @@ class Gate(nn.Module): # returns one complex number for each vector channel, mad
     def forward(self, scalars: Tensor) -> Tensor: # (..., scalar_count) real in, (..., vector_count) complex out
         pairs = self.linear(scalars).unflatten(-1, (-1, 2)).contiguous() # (..., vector_count, 2)
         return torch.view_as_complex(pairs)
+    def __call__(self, scalars: Tensor) -> Tensor: # gives a call the types of forward
+        return super().__call__(scalars)
 
 class EquivariantBlock(nn.Module): # scalars and vectors in, scalars and vectors out
     def __init__(self, scalars_in: int, vectors_in: int, scalars_out: int, vectors_out: int, narrow_count: int):
@@ -92,6 +96,8 @@ class EquivariantBlock(nn.Module): # scalars and vectors in, scalars and vectors
         scalars = self.net(torch.cat([bundle.scalars, invariants], dim=-1)) # (..., scalars_out)
         vectors = self.mix_out(self.gate(scalars) * self.mix_in(bundle.vectors)) # (..., vectors_out)
         return Bundle(scalars, vectors)
+    def __call__(self, bundle: Bundle) -> Bundle: # gives a call the types of forward
+        return super().__call__(bundle)
 
 class EquivariantPool(nn.Module): # one bundle for each bag of tokens: attention with fixed learned queries
     def __init__(self, scalar_count: int, vector_count: int, heads: int):
@@ -116,3 +122,5 @@ class EquivariantPool(nn.Module): # one bundle for each bag of tokens: attention
         scalars = (weights[..., None] * scalars).sum(dim=1).flatten(start_dim=1) # (batch, scalar_count)
         vectors = (weights[..., None] * vectors).sum(dim=1).flatten(start_dim=1) # (batch, vector_count), real weights
         return Bundle(self.scalar_out(scalars), self.vector_out(vectors))
+    def __call__(self, bundle: Bundle, hidden: Tensor) -> Bundle: # gives a call the types of forward
+        return super().__call__(bundle, hidden)

@@ -1,4 +1,4 @@
-# The memory that goes with model2.py. It is built beside memory.py and will replace it.
+# The memory that goes with bot.py and recall.py. It is built beside memory.py and will replace it.
 # A memory is a summary tagged with where and when it was made. A ring keeps memories and a bag is a window of them.
 # A summary is a bundle everywhere: a ring and a bag hold its scalars and its vectors side by side.
 
