@@ -61,7 +61,7 @@ if __name__ == '__main__':
     # the observer
     observer, _ = read(archive.observer, observer_scalar_count, flagged=False)
     check('observer: 1 scalar and 3 vectors', observer.scalars.shape[-1] == 1 and observer.vectors.shape[-1] == 3)
-    check('observer: the scalar is the score', close(observer.scalars[..., 0], sim.score / 200))
+    check('observer: the scalar is the score', close(observer.scalars[..., 0], score_scale * sim.score))
     velocity = as_complex(own_velocity / max_speed)
     check('observer: the first vector is the velocity', close(observer.vectors[..., 0], velocity))
     blade_offset = as_complex((sim.position[:, sim.blade_ids] - own_position) / view_radius)

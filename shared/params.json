@@ -1,8 +1,8 @@
 {
   "time_step": 0.02,
   "harvester_count": 15,
-  "attacker_count": 10,
-  "rock_count": 50,
+  "attacker_count": 3,
+  "rock_count": 60,
   "view_radius": 800,
   "star_count": 30,
   "star_radius": 25

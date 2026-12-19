@@ -30,10 +30,11 @@ harvester_blade_radius = 10
 attacker_radius = 30
 attacker_blade_radius = 20
 min_rock_radius = 30
-max_rock_radius = 150
+max_rock_radius = 250
+hazard_radius = 20
 
-world_radius_min = 1400
-world_radius_max = 1500
+world_radius_min = 2000
+world_radius_max = 2100
 star_separation_min = 100
 star_separation_max = 350
 
@@ -43,11 +44,14 @@ rock_drag = 0.5
 spring_power = 3
 move_power = 70
 max_speed = 200
-rock_speed = 0.04 * max_speed # the speed drift holds a rock near, and the most a rock starts with
+rock_speed = 0.1 * max_speed
 charge_time = 120
-star_value = 10
-kill_value = 10
+star_value = 100
+kill_value = 100
 score_decay = 0.002
+
+score_scale = 0.05 / star_value
+reward_scale = 1 / star_value
 
 # every token holds its scalars first, then its vectors as pairs, then the seen flag if it has one
 observer_token_size = 7 # score 1, velocity 2, blade position 2, blade velocity 2

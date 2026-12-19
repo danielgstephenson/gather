@@ -19,7 +19,7 @@ class Archive(NamedTuple):
 def observer_tokens(sim: Simulation) -> Tensor:
     own_position = sim.position[:, sim.agent_ids] # (worlds, agents, 2)
     velocity = sim.velocity[:, sim.agent_ids] / max_speed # (worlds, agents, 2)
-    score = sim.score[:, :, None] / 200 # (worlds, agents, 1)
+    score = score_scale * sim.score[:, :, None] # (worlds, agents, 1)
     blade_position = (sim.position[:, sim.blade_ids] - own_position) / view_radius # (worlds, agents, 2)
     blade_velocity = sim.velocity[:, sim.blade_ids] / max_speed # (worlds, agents, 2)
     return torch.cat([score, velocity, blade_position, blade_velocity], dim=-1) # (worlds, agents, 7), the scalar first

@@ -15,7 +15,6 @@ export type Camera = {
 
 export class Theater extends Container {
   div = document.getElementById('theater') as HTMLDivElement
-  cornerLabels = document.querySelectorAll<HTMLDivElement>('.cornerLabel')
   app: Application
   rockContainer = new Container()
   starContainer = new Container()
@@ -31,7 +30,7 @@ export class Theater extends Container {
   orbs: Orb[] = []
   movers: Orb[] = []
   links: [number, number][] = []
-  private id: number | null = null
+  id: number | null = null
   camera = {
     position: [0, 0],
     zoom: 0,
@@ -101,10 +100,6 @@ export class Theater extends Container {
       const agent = this.orbs[this.id]
       if (agent instanceof Agent) {
         this.camera.position = [agent.container.position.x, agent.container.position.y]
-        const scoreText = agent.score.toFixed(0)
-        this.cornerLabels.forEach(cornerLabel => {
-          if (cornerLabel.textContent !== scoreText) cornerLabel.textContent = agent.score.toFixed(0)
-        })
       }
     }
     this.layout()

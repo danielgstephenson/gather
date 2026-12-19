@@ -5,6 +5,7 @@ import { attackerColor, harvesterColor } from '../../shared/params.js'
 
 export class Agent extends Orb {
   score: number
+  goal = 'none'
 
   constructor(theater: Theater) {
     super(theater.agentContainer, 15, 'black')
@@ -18,8 +19,9 @@ export class Agent extends Orb {
 
   override setup(info: OrbInfo) {
     this.setRadius(info.radius)
-    if (info.goal === 'harvest') this.color = harvesterColor
-    if (info.goal === 'attack') this.color = attackerColor
+    this.goal = info.goal ?? 'none'
+    if (this.goal === 'harvest') this.color = harvesterColor
+    if (this.goal === 'attack') this.color = attackerColor
     this.setColor(this.color)
   }
 }

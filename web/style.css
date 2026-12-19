@@ -55,12 +55,40 @@ body {
   background: hsl(0 0% 50%);
   pointer-events: none;
 }
+#hud {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  display: flex;
+  justify-content: space-between;
+  font-family: 'Lekton-Bold';
+}
+.hudColumn {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 25vmin;
+}
+.scoreTrack {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  opacity: 0.5;
+}
+.scoreLine {
+  position: absolute;
+  left: 25%;
+  width: 50%;
+  height: 1vmin;
+  bottom: 0;
+  transform: translateY(50%);
+}
 .corner {
   display: flex;
   flex-direction: column;
   justify-content: center;
   align-items: center;
-  position: absolute;
   width: 25vmin;
   height: 13vmin;
 }
@@ -69,20 +97,4 @@ body {
   font-size: 10vmin;
   text-align: center;
   user-select: none;
-}
-#cornerTopLeft {
-  top: 0;
-  left: 0;
-}
-#cornerTopRight {
-  top: 0;
-  right: 0;
-}
-#cornerBottomLeft {
-  bottom: 0;
-  left: 0;
-}
-#cornerBottomRight {
-  bottom: 0;
-  right: 0;
 }

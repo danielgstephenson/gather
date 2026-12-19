@@ -25,7 +25,7 @@ def reset(sim: Simulation, chosen: Tensor):
     velocity[:, sim.rock_ids] = get_random_vectors(sim.world_count, len(sim.rocks), scale=rock_speed)
     sim.position = torch.where(orb, position, sim.position)
     sim.velocity = torch.where(orb, velocity, sim.velocity)
-    charge = (2.0 * torch.rand_like(sim.charge)).clamp(max=1.0) # (worlds, stars)
+    charge = (1.0 * torch.rand_like(sim.charge)).clamp(max=1.0) # (worlds, stars)
     score = torch.zeros_like(sim.score) # (worlds, agents)
     sim.charge = torch.where(fresh, charge, sim.charge)
     sim.score = torch.where(fresh, score, sim.score)

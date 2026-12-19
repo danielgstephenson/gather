@@ -5,10 +5,12 @@ import type { InitMessage, StarsMessage, StateMessage } from '../shared/messages
 import { Input } from './input.js'
 import { InputDevice } from 'pixijs-input-devices'
 import { dirToAction, getMagnitude, normalize } from '../shared/math.js'
+import { Hud } from './hud.js'
 
 export class Client {
   input = new Input()
   app: Application
+  hud: Hud
   socket: Socket
   token = ''
   theater: Theater
@@ -23,18 +25,21 @@ export class Client {
     })
     this.socket.on('init', (message: InitMessage) => {
       this.theater.build(message)
+      this.hud.build()
     })
     this.socket.on('stars', (message: StarsMessage) => {
       this.theater.placeStars(message.positions)
     })
     this.socket.on('state', (state: StateMessage) => {
       this.theater.update(state)
+      this.hud.update(state)
     })
     this.socket.on('id', (id: number) => {
       this.theater.setId(id)
     })
     this.socket.on('token', (token: string) => this.checkToken(token))
     this.theater = new Theater(app)
+    this.hud = new Hud(this)
     this.input.onZoom = () => {
       this.theater.camera.zoom = this.input.zoom
       this.theater.layout()

@@ -95,6 +95,11 @@ def train_on_block() -> float:
     r2 = 1 - value_total / (targets.var().item() * len(batches)) # share of the targets' variance the value explains
     return r2
 
+# get_rate gives how often something happens to one kind of agent, per bot of that kind per minute.
+# Inputs: events (worlds, agents, block_size), true where it happened, and kind (agents,), true for that kind
+def get_rate(events: Tensor, kind: Tensor) -> float:
+    return events[:, kind].float().mean().item() * 60 / time_step
+
 reset(sim, torch.ones(sim.world_count, dtype=torch.bool))
 log(f'start at epoch {epoch} | worlds: {world_count}, noise: {sim.action_noise}, hold: {sim.hold_time}, '
     f'horizon: {horizon:.4f}')
@@ -103,8 +108,10 @@ print('Training...')
 world_age = torch.randint(0, block_count, (sim.world_count,)) # blocks since each world was reset (staggered)
 block = 0 # blocks played in the current epoch
 r2_total = 0.0
-star_total = 0.0
-death_total = 0.0
+star_total = 0.0 # stars collected, per harvester per minute
+kill_total = 0.0 # harvesters killed, per attacker per minute
+harvester_death_total = 0.0 # deaths per harvester per minute, at the blade of any other agent
+attacker_death_total = 0.0 # deaths per attacker per minute
 train_seconds = 0.0 # time spent on updates in the current epoch
 epoch_start = time.perf_counter()
 try:
@@ -115,8 +122,11 @@ try:
             r2 = train_on_block()
             r2_total += r2
             train_seconds += time.perf_counter() - train_start 
-            star_total += (sim.rewards > 0).float().mean().item() * 60 / time_step # stars collected per bot per minute
-            death_total += sim.deaths.float().mean().item() * 60 / time_step # deaths per bot per minute
+            gained = sim.rewards > 0 # (worlds, agents, block_size), a star for a harvester and a kill for an attacker
+            star_total += get_rate(gained, sim.is_harvester)
+            kill_total += get_rate(gained, sim.is_attacker)
+            harvester_death_total += get_rate(sim.deaths, sim.is_harvester)
+            attacker_death_total += get_rate(sim.deaths, sim.is_attacker)
             world_age += 1
             done = world_age >= block_count
             full_share = (sim.charge >= 1).float().mean().item()
@@ -126,11 +136,10 @@ try:
             if block == epoch_size:
                 epoch += 1
                 play_seconds = time.perf_counter() - epoch_start - train_seconds # everything in the epoch that was not an update
-                choices = sim.rewards.numel() * block / choice_stride # the number of times a bot thought in the epoch
-                lean = sim.thrust.norm().item() / choices # 0 for no shared direction, 1 for one
-                sim.thrust.zero_()
-                message = f"epoch: {epoch} | horizon: {horizon:.4f}, stars: {star_total / block:.2f}, "
-                message += f"deaths: {death_total / block:.2f}, r2: {r2_total / block:.3f}, lean: {lean:.3f}, "
+                message = f"epoch: {epoch} | horizon: {horizon:.0f}, "
+                message += f"stars: {star_total / block:.2f}, kills: {kill_total / block:.2f}, "
+                message += f"harvester deaths: {harvester_death_total / block:.2f}, "
+                message += f"attacker deaths: {attacker_death_total / block:.2f}, r2: {r2_total / block:.3f}, "
                 message += f"lr: {opt.param_groups[0]['lr']:.1e}, "
                 message += f"play: {play_seconds:.1f}s, train: {train_seconds:.1f}s"
                 log(message)
@@ -143,11 +152,13 @@ try:
                 block = 0
                 r2_total = 0.0
                 star_total = 0.0
-                death_total = 0.0
+                kill_total = 0.0
+                harvester_death_total = 0.0
+                attacker_death_total = 0.0
                 train_seconds = 0.0
                 epoch_start = time.perf_counter() 
 except KeyboardInterrupt:
     print('\nKeyboardInterrupt detected. Saving checkpoint...')
     save_checkpoint(model, target_model, opt, epoch, horizon)
     print('Checkpoint saved.')
-    raise
+    raise

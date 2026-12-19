@@ -109,7 +109,6 @@ class Simulation:
         self.opportunities = torch.zeros(self.world_count, agent_count, self.block_size, dtype=torch.bool) # whether the bot could choose
         self.actions = torch.zeros(self.world_count, agent_count, self.block_size, dtype=torch.long) # the action in force at each step
         self.deaths = torch.zeros(self.world_count, agent_count, self.block_size, dtype=torch.bool) # if it died
-        self.thrust = torch.zeros(2) # the sum of the thrusts the model has chosen since this was last cleared
         self.cursor = 0
         self.step_count = 0 # steps taken since the simulation was built
         counts = (self.model.scalar_count, self.model.vector_count) # what a summary holds
@@ -141,7 +140,6 @@ def step(sim: Simulation):
     score = sim.score.clone() # (worlds, agents), before the step
     if sim.step_count % choice_stride == 0: # the bot thinks, and may get to choose, only on these steps
         choice, token1, token2 = sim.model.think(sim.observation, *get_bags(sim)) # memories from before this step
-        sim.thrust += action_tensor[choice].sum(dim=(0, 1)) # what the bot would choose, whether or not it gets to
         remember(sim, token1, token2)
         opportunity = choose(sim, choice)
     else:
@@ -160,5 +158,5 @@ def step(sim: Simulation):
     sim.time += time_step
     sim.step_count += 1
     sim.observation = observe(sim)
-    reward = (sim.score - score) / time_step
+    reward = reward_scale * (sim.score - score) / time_step
     record(sim, observation, reward, opportunity, dead)
