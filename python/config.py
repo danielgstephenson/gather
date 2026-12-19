@@ -16,16 +16,24 @@ torch.set_printoptions(sci_mode=False, precision=4)
 _params = json.loads((Path(__file__).parent.parent / 'shared' / 'params.json').read_text())
 
 time_step: float = _params['time_step']
-agent_radius: float = _params['agent_radius']
-blade_radius: float = _params['blade_radius']
-star_radius: float = _params['star_radius']
-rock_count: int = _params['rock_count']
-agent_count: int = _params['agent_count']
+
+harvester_count: int = _params['harvester_count']
+attacker_count: int = _params['attacker_count']
+agent_count = harvester_count + attacker_count
 star_count: int = _params['star_count']
+rock_count: int = _params['rock_count']
+star_radius: float = _params['star_radius']
 view_radius: float = _params['view_radius']
 
-world_radius_min = 800
-world_radius_max = 900
+harvester_radius = 15
+harvester_blade_radius = 10
+attacker_radius = 30
+attacker_blade_radius = 20
+min_rock_radius = 30
+max_rock_radius = 150
+
+world_radius_min = 1400
+world_radius_max = 1500
 star_separation_min = 100
 star_separation_max = 350
 
@@ -35,9 +43,11 @@ rock_drag = 0.5
 spring_power = 3
 move_power = 70
 max_speed = 200
-charge_time = 30
+rock_speed = 0.04 * max_speed # the speed drift holds a rock near, and the most a rock starts with
+charge_time = 120
 star_value = 10
-score_decay = 0.01
+kill_value = 10
+score_decay = 0.002
 
 # every token holds its scalars first, then its vectors as pairs, then the seen flag if it has one
 observer_token_size = 7 # score 1, velocity 2, blade position 2, blade velocity 2
@@ -51,7 +61,7 @@ boundary_scalar_count = 0
 other_agent_token_size = 9 # offset 2, velocity 2, blade offset 2, blade velocity 2, seen 1
 other_agent_scalar_count = 0
 
-star_view_count = 4
+star_view_count = 8
 rock_view_count = 8
 other_agent_view_count = 4 # a placeholder: how many other agents an agent can attend to
 
@@ -59,7 +69,7 @@ hold_time = 0.5 # the mean time an action stays in force (in seconds)
 action_noise = 0.2
 choice_stride = 10 # simulation steps between the steps at which a bot thinks and may get to choose
 
-world_count = 4000 # the number of worlds per simulation
+world_count = 300 # the number of worlds per simulation
 batch_size = 1000 # the number of samples per batch
 
 block_size = 500 # the number of simulation steps per block

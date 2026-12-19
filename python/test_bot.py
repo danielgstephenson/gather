@@ -32,6 +32,10 @@ sim = Simulation(world_count, 50)
 reset(sim, torch.ones(world_count, dtype=torch.bool))
 for _ in range(100): step(sim) # some play with the present model, so that the observations are varied
 archive = sim.observation
+if not bool(archive.other_agents[..., -1].any()): # no other agent in view, as with one agent per world: make some up
+    made = torch.randn_like(archive.other_agents) # anything for the offsets and velocities
+    made[..., -1] = (torch.rand_like(made[..., -1]) < 0.6).to(made.dtype) # most of them seen
+    archive = archive._replace(other_agents=made * made[..., -1:]) # a hidden token is all zeros
 bot = Bot()
 count = sum(p.numel() for p in bot.parameters())
 print(f'parameters: {count}')
@@ -52,7 +56,8 @@ for angle in angles:
 def changed(other: Archive) -> bool: # whether the summary of another archive differs from the summary of this one
     return differ(join(bot.encode1(other)), joined)
 
-kinds = (('stars', star_scalar_count), ('rocks', rock_scalar_count), ('boundary', boundary_scalar_count))
+kinds = (('stars', star_scalar_count), ('rocks', rock_scalar_count), ('boundary', boundary_scalar_count),
+         ('other_agents', other_agent_scalar_count))
 for name, scalar_count in kinds:
     tokens = getattr(archive, name)
     turned = turn_tokens(tokens, scalar_count, 1.0)
@@ -60,10 +65,12 @@ for name, scalar_count in kinds:
     noise = torch.where(tokens[..., -1:] < 0.5, torch.randn_like(tokens), tokens) # anything at all in a hidden token
     noise[..., -1] = tokens[..., -1] # but the same seen flags
     check(f'encode1: ignores what a hidden token of the {name} holds', not changed(archive._replace(**{name: noise})))
-for name in ('stars', 'rocks'):
+for name in ('stars', 'rocks', 'other_agents'):
     tokens = getattr(archive, name)
     order = torch.randperm(tokens.shape[2])
     check(f'encode1: ignores the order of the {name}', not changed(archive._replace(**{name: tokens[:, :, order]})))
+for name in ('stars', 'rocks'):
+    tokens = getattr(archive, name)
     raised = tokens.clone()
     raised[..., 0] = raised[..., 0] + 0.5 * raised[..., -1] # the charge or radius of every token in view
     check(f'encode1: notices the scalar of the {name} in view', changed(archive._replace(**{name: raised})))
@@ -249,19 +256,23 @@ check('value: notices a turn of the memories alone', differ(bot.value(archive, *
 check('value: notices a turn of the present alone',
       differ(bot.value(turned_inputs(1.0)[0], memories1, memories2), value))
 
+with torch.no_grad(): # shift the advantage of stopping so that about half the agents stop, whatever the random weights
+    bot.stop_head.net[-1].bias += (advantage[:, 1:].max(dim=-1).values - advantage[:, 0]).median()
+advantage = get_advantage(inputs)
 chosen = advantage.argmax(dim=-1).reshape(lead)
 greatest = advantage.max(dim=-1).values.reshape(lead)
 check('Q: the value plus the advantage of the action', close(bot.Q(*inputs, chosen), value + greatest))
 choice, token1, token2 = bot.think(*inputs)
-check('think: with no tie, the choice is the action with the greatest advantage', bool((choice == chosen).all()))
+top = advantage.topk(2, dim=-1).values
+clear = ((top[:, 0] - top[:, 1]) > 1e-3).reshape(lead) # where rounding cannot change which action is best
+check('think: with no tie, the choice is the action with the greatest advantage',
+      bool((choice == chosen)[clear].all()) and bool(clear.float().mean() > 0.9))
 summary1 = bot.encode1(archive)
 check('think: the first token is the present summary', close(join(token1), join(summary1)))
 check('think: the second token adds what level 2 recalled',
       close(join(token2), join(summary1) + join(bot.recall(archive, summary1, memories1, memories2)[0])))
 check('think: nothing it returns carries a gradient',
       not (token1.scalars.requires_grad or token2.vectors.requires_grad))
-top = advantage.topk(2, dim=-1).values
-clear = ((top[:, 0] - top[:, 1]) > 1e-3).reshape(lead) # where rounding cannot change which action is best
 for eighths in (1, 3):
     turned_choice = bot.think(*turned_inputs(eighths * math.pi / 4))[0]
     expected = torch.where(choice == 0, 0, (choice - 1 + eighths) % 8 + 1) # stop stays, and a thrust moves along

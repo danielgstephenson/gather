@@ -38,13 +38,14 @@ def drift(sim: Simulation):
     velocity = sim.velocity[:, sim.rock_ids, :]
     speed = magnitude(velocity, keepdim=True)
     direction = velocity / speed.clamp(min=1e-12)
-    drift_force = torch.where(speed > 0.1 * max_speed, 0, direction * 2 * move_power)
+    drift_force = torch.where(speed > rock_speed, 0, direction * 2 * move_power) # a push whenever a rock is slower
     sim.force[:, sim.rock_ids, :] += drift_force
 
 def charge(sim: Simulation):
     reach = sim.collection_radius[:, :, None] + sim.radius[:, None, :] # (worlds, stars, orbs), how close an orb must come
-    touch = sim.distance[:, sim.star_ids] < reach # (worlds, stars, orbs)
+    touch = sim.distance[:, sim.star_ids, :] < reach # (worlds, stars, orbs)
     overlap = touch[:, :, sim.agent_ids] | touch[:, :, sim.blade_ids] # (worlds, stars, agents), by the agent or its blade
+    overlap = overlap & sim.is_harvester # an attacker has no effect on a star: it neither collects nor contests it
     full = sim.charge >= 1
     drained = overlap.any(dim=2) & full # (worlds, stars)
     collected = overlap.sum(dim=2) == 1 # (worlds, stars)
@@ -52,13 +53,15 @@ def charge(sim: Simulation):
     sim.score += star_value * award.sum(dim=1) - score_decay * time_step * sim.score # (worlds, agents)
     sim.charge = torch.where(drained, 0, sim.charge + time_step / charge_time).clamp(max=1)
 
-def respawn(sim: Simulation):
+def respawn(sim: Simulation) -> Tensor: # (worlds, agents), the agents that died at this step
     hit = sim.overlap[:, sim.blade_ids[:, None], sim.agent_ids[None, :]] > 0 # (worlds, blades, agents)
+    kills = (hit & sim.is_harvester).sum(dim=2) # (worlds, blades)
+    sim.score += kill_value * kills * sim.is_attacker
     is_owner = sim.agent_ids[:, None] == sim.agent_ids[None, :] # (blades, agents)
-    hit = hit & ~is_owner
-    dead = hit.any(dim=1) # (c, agents)
+    hit = hit & ~is_owner # (worlds, blades, agents)
+    dead = hit.any(dim=1) # (worlds, agents)
     sim.score = torch.where(dead, 0, sim.score)
-    spawn = get_random_vectors(sim.world_count, len(sim.agents), scale = (sim.world_radius - star_radius)[:, None, None]) # (worlds, agents, 2)
+    spawn = get_random_vectors(sim.world_count, agent_count, scale = (sim.world_radius - star_radius)[:, None, None]) # (worlds, agents, 2)
     owner = is_owner.long().argmax(dim=1) # (blades,), which agent each blade belongs to
     agent_mask = dead.unsqueeze(-1) # (worlds, agents, 1)
     blade_mask = dead[:, owner].unsqueeze(-1) # (worlds, blades, 1)
@@ -66,6 +69,7 @@ def respawn(sim: Simulation):
     sim.velocity[:, sim.agent_ids] = torch.where(agent_mask, 0, sim.velocity[:, sim.agent_ids])
     sim.position[:, sim.blade_ids] = torch.where(blade_mask, spawn[:, owner], sim.position[:, sim.blade_ids])
     sim.velocity[:, sim.blade_ids] = torch.where(blade_mask, 0, sim.velocity[:, sim.blade_ids])
+    return dead
 
 def integrate(sim: Simulation):
     dt = time_step

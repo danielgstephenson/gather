@@ -1,10 +1,9 @@
 {
   "time_step": 0.02,
-  "agent_radius": 15,
-  "blade_radius": 10,
-  "star_radius": 25,
-  "agent_count": 1,
-  "star_count": 10,
-  "rock_count": 40,
-  "view_radius": 200
+  "harvester_count": 15,
+  "attacker_count": 10,
+  "rock_count": 50,
+  "view_radius": 800,
+  "star_count": 30,
+  "star_radius": 25
 }

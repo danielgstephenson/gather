@@ -1,4 +1,6 @@
 import os
+
+from orb import Agent
 os.environ.setdefault('GATHER_DEVICE', 'cpu')
 from checkpoint import load_checkpoint
 import json, queue, sys, threading, time
@@ -33,11 +35,14 @@ def describe(sim: Simulation) -> list[dict]:
     orbs = []
     for orb in sim.orbs:
         entry = {
-            "type": type(orb).__name__.lower(),
+            "role": orb.role,
             "radius": round(sim.radius[0, orb.orb_index].item(), 2),
         }
+        if isinstance(orb, Agent):
+            entry["goal"] = orb.goal
         if isinstance(orb, Blade):
             entry["owner"] = orb.agent.orb_index
+            entry["goal"] = orb.agent.goal
         orbs.append(entry)
     return orbs
 
@@ -86,7 +91,7 @@ def main():
                     for slot, action in parsed.items():
                         piloted[slot] = True
                         player_actions[slot] = action
-        sim.pilot[0,:] = -1 # torch.where(piloted, player_actions, -1)
+        sim.pilot[0,:] = torch.where(piloted, player_actions, -1)
         step(sim)
         stars = [[round(x, 2), round(y, 2)] for x, y in sim.position[0, sim.star_ids].tolist()]
         if stars != sent_stars:
@@ -104,4 +109,4 @@ if __name__ == "__main__":
     try:
         main()
     except (KeyboardInterrupt, BrokenPipeError):
-        pass
+        pass

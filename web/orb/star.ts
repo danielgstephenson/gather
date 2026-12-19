@@ -1,15 +1,17 @@
-import { Container, Sprite } from 'pixi.js'
+import { Sprite } from 'pixi.js'
 import { Orb } from './orb.js'
 import { starColor, starRadius } from '../../shared/params.js'
 import { makeStarSprite } from '../texture/starTexture.js'
 import { makeCircleSprite, textureRadius } from '../texture/circleTexture.js'
+import type { Theater } from '../theater.js'
 
 export class Star extends Orb {
   charge = 1
   seed: Sprite
 
-  constructor(parent: Container) {
-    super(parent, starRadius, starColor, makeStarSprite)
+  constructor(theater: Theater) {
+    super(theater.starContainer, starRadius, starColor, makeStarSprite)
+    theater.stars.push(this)
     this.seed = makeCircleSprite(0.45 * starRadius, starColor)
     this.container.addChild(this.seed)
   }

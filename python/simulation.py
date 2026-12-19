@@ -3,7 +3,7 @@ import torch
 from torch import Tensor
 from config import *
 from bot import Bot
-from orb import Entity, Orb, Rock, Star, Agent, Blade
+from orb import Attacker, Entity, Harvester, Orb, Rock, Star, Agent, Blade
 from observe import Archive, observe
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn
 from memory import Ring, remember, get_bags
@@ -22,6 +22,8 @@ class Simulation:
         self.entities: list[Entity] = []
         self.orbs: list[Orb] = []
         self.agents: list[Agent] = []
+        self.harvesters: list[Harvester] = []
+        self.attackers: list[Attacker] = []
         self.blades: list[Blade] = []
         self.rocks: list[Rock] = []
         self.stars: list[Star] = []
@@ -39,14 +41,19 @@ class Simulation:
     def create_orbs(self):
         for _ in range(rock_count): Rock(self)
         for _ in range(star_count): Star(self)
-        for _ in range(agent_count): Agent(self)
+        for _ in range(harvester_count): Harvester(self)
+        for _ in range(attacker_count): Attacker(self)
         self.rock_ids = torch.tensor([w.orb_index for w in self.rocks],dtype=torch.long)
         self.agent_ids = torch.tensor([a.orb_index for a in self.agents],dtype=torch.long)
+        self.harvester_ids = torch.tensor([a.orb_index for a in self.harvesters],dtype=torch.long)
+        self.attacker_ids = torch.tensor([a.orb_index for a in self.attackers],dtype=torch.long) 
         self.star_ids = torch.tensor([b.orb_index for b in self.stars],dtype=torch.long)
         self.blade_ids = torch.tensor([b.orb_index for b in self.blades],dtype=torch.long)
     def label_orbs(self):
         self.is_self = torch.eye(agent_count, dtype=torch.bool) # (agents, agents), an agent does not see itself as another agent
         self.is_own_blade = self.agent_ids[None, :] == self.agent_ids[:, None] # (agents, blades), each agent's own blade
+        self.is_harvester = torch.tensor([isinstance(a, Harvester) for a in self.agents]) # (agents,)
+        self.is_attacker = torch.tensor([isinstance(a, Attacker) for a in self.agents]) # (agents,)
     def set_properties(self):
         self.radius = self.per_world([o.radius for o in self.orbs]) # (worlds, orbs)
         self.inv_mass = self.per_world([1 / o.mass for o in self.orbs]) # (worlds, orbs)
@@ -101,6 +108,7 @@ class Simulation:
         self.rewards = torch.zeros(self.world_count, agent_count, self.block_size, dtype=physics_dtype) # the reward at each step
         self.opportunities = torch.zeros(self.world_count, agent_count, self.block_size, dtype=torch.bool) # whether the bot could choose
         self.actions = torch.zeros(self.world_count, agent_count, self.block_size, dtype=torch.long) # the action in force at each step
+        self.deaths = torch.zeros(self.world_count, agent_count, self.block_size, dtype=torch.bool) # if it died
         self.thrust = torch.zeros(2) # the sum of the thrusts the model has chosen since this was last cleared
         self.cursor = 0
         self.step_count = 0 # steps taken since the simulation was built
@@ -119,12 +127,13 @@ class Simulation:
         columns = [torch.as_tensor(v, dtype=physics_dtype, device=device).expand(self.world_count) for v in values]
         return torch.stack(columns, dim=1) # (worlds, n)
 
-def record(sim: Simulation, observation: Archive, reward: Tensor, opportunity: Tensor):
+def record(sim: Simulation, observation: Archive, reward: Tensor, opportunity: Tensor, dead: Tensor):
     sim.opportunities[:, :, sim.cursor] = opportunity # (worlds, agents), whether the bot could choose at this step
     sim.actions[:, :, sim.cursor] = sim.action # (worlds, agents), the action in force during this step
     for buffer, field in zip(sim.archive, observation):
         buffer[:, :, sim.cursor] = field
     sim.rewards[:, :, sim.cursor] = reward # (worlds, agents), the change in score over the step
+    sim.deaths[:, :, sim.cursor] = dead # (worlds, agents), whether the bot was killed at this step
     sim.cursor = (sim.cursor + 1) % sim.block_size
 
 def step(sim: Simulation):
@@ -144,7 +153,7 @@ def step(sim: Simulation):
     pull(sim)
     drift(sim)
     integrate(sim)
-    respawn(sim)
+    dead = respawn(sim) # (worlds, agents)
     sim.force.zero_()
     sim.kick.zero_()
     sim.shift.zero_()
@@ -152,4 +161,4 @@ def step(sim: Simulation):
     sim.step_count += 1
     sim.observation = observe(sim)
     reward = (sim.score - score) / time_step
-    record(sim, observation, reward, opportunity)
+    record(sim, observation, reward, opportunity, dead)

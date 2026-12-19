@@ -75,7 +75,8 @@ def near_other_agent_tokens(sim: Simulation, k: int) -> Tensor:
     def get_velocity(ids: Tensor) -> Tensor: # (worlds, observers, others, 2)
         return sim.velocity[:, None, ids].expand(-1, agent_count, -1, -1) / max_speed
     offset, blade_offset = get_offset(sim.agent_ids), get_offset(sim.blade_ids)
-    distance = magnitude(offset, keepdim=True) - agent_radius # (worlds, observers, others, 1), to the other's edge
+    radius, blade_radius = sim.radius[:, None, sim.agent_ids, None], sim.radius[:, None, sim.blade_ids, None]
+    distance = magnitude(offset, keepdim=True) - radius # (worlds, observers, others, 1), to the other's edge
     blade_distance = magnitude(blade_offset, keepdim=True) - blade_radius # to the edge of its blade
     distance = torch.minimum(distance, blade_distance) # to whichever of the two is nearer
     distance = distance.masked_fill(sim.is_self[None, :, :, None], float('inf')) # an agent is not its own other
@@ -99,4 +100,4 @@ def observe(sim: Simulation) -> Archive:
         other_agents=near_other_agent_tokens(sim, other_agent_view_count),
         position=sim.position[:, sim.agent_ids, :],
         time=sim.time[:, None, :].expand(-1, agent_count, -1).clone()
-    )
+    )

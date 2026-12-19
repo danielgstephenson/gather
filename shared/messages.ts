@@ -1,7 +1,8 @@
 export interface OrbInfo {
-  type: 'rock' | 'star' | 'agent' | 'blade'
+  role: 'rock' | 'star' | 'agent' | 'blade'
   radius: number
   owner?: number
+  goal?: string
 }
 
 export type Position = [number, number]
@@ -16,7 +17,6 @@ export type StarsMessage = {
   type: 'stars'
   positions: Position[]
 }
-
 
 export type StateMessage = {
   type: 'state'

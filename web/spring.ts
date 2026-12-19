@@ -1,14 +1,15 @@
-import { Sprite, Texture, type ColorSource, type Container } from 'pixi.js'
+import { Sprite, Texture, type ColorSource } from 'pixi.js'
+import type { Theater } from './theater.js'
 
 export class Spring {
   sprite: Sprite
 
-  constructor(parent: Container, thickness: number, color: ColorSource) {
+  constructor(theater: Theater) {
     this.sprite = new Sprite(Texture.WHITE)
     this.sprite.anchor.set(0, 0.5)
-    this.sprite.height = thickness
-    this.sprite.tint = color
-    parent.addChild(this.sprite)
+    this.sprite.height = 2
+    theater.springContainer.addChild(this.sprite)
+    theater.springs.push(this)
   }
 
   setEnds(x1: number, y1: number, x2: number, y2: number): void {

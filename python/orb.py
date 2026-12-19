@@ -15,6 +15,7 @@ class Entity:
 class Orb(Entity):
     def __init__(self, sim: Simulation, radius: float | Tensor):
         super().__init__(sim)
+        self.role = 'orb'
         self.orb_index = len(sim.orbs)
         self.sim.orbs.append(self)
         self.radius = radius
@@ -54,8 +55,11 @@ class Orb(Entity):
 
 class Rock(Orb):
     def __init__(self, sim: Simulation):
-        radius = agent_radius * (2 + 4 * torch.rand(sim.world_count, dtype=physics_dtype))
+        r = min_rock_radius
+        dr = max_rock_radius - min_rock_radius
+        radius = r + dr * torch.rand(sim.world_count, dtype=physics_dtype)
         super().__init__(sim, radius)
+        self.role = 'rock'
         self.sim.rocks.append(self)
         self.drag = rock_drag
         self.mass = 0.005 * self.radius ** 2
@@ -63,20 +67,36 @@ class Rock(Orb):
 class Star(Orb):
     def __init__(self, sim: Simulation):
         spread = (star_separation_max - star_separation_min) * torch.rand(sim.world_count, dtype=physics_dtype)
-        super().__init__(sim, (star_separation_min + spread) / 2) # (worlds,), half the distance it keeps from a like star
+        super().__init__(sim, (star_separation_min + spread) / 2) # (worlds,)
+        self.role = 'star'
         self.sim.stars.append(self)
         self.collection_radius = star_radius # how close an agent or blade must come to collect
 
 class Agent(Orb):
-    def __init__(self, sim: Simulation):
-        super().__init__(sim, agent_radius)
+    def __init__(self, sim: Simulation, radius: float, blade_radius: float):
+        super().__init__(sim, radius)
+        self.role = 'agent'
+        self.goal = 'none'
         self.sim.agents.append(self)
         self.drag = agent_drag
-        self.blade = Blade(self.sim, self)
+        self.blade = Blade(self.sim, self, blade_radius)
+
+class Harvester(Agent):
+    def __init__(self, sim: Simulation):
+        super().__init__(sim, harvester_radius, harvester_blade_radius)
+        self.sim.harvesters.append(self)
+        self.goal = 'harvest'
+
+class Attacker(Agent):
+    def __init__(self, sim: Simulation):
+        super().__init__(sim,attacker_radius, attacker_blade_radius)
+        self.sim.attackers.append(self)
+        self.goal = 'attack'
 
 class Blade(Orb):
-    def __init__(self, sim: Simulation, agent: Agent):
-        super().__init__(sim, blade_radius)
+    def __init__(self, sim: Simulation, agent: Agent, radius: float):
+        super().__init__(sim, radius)
         self.sim.blades.append(self)
+        self.role = 'blade'
         self.agent = agent
         self.drag = blade_drag

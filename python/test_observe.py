@@ -116,7 +116,8 @@ if __name__ == '__main__':
             return vectors[:, None, :, :] - own_position[:, :, None, :]
         to_agent = from_observer(sim.position[:, sim.agent_ids])
         to_blade = from_observer(sim.position[:, sim.blade_ids])
-        agent_edge, blade_edge = to_agent.norm(dim=-1) - agent_radius, to_blade.norm(dim=-1) - blade_radius
+        agent_edge = to_agent.norm(dim=-1) - sim.radius[:, None, sim.agent_ids] # each agent has its own radius
+        blade_edge = to_blade.norm(dim=-1) - sim.radius[:, None, sim.blade_ids]
         edge = torch.minimum(agent_edge, blade_edge) # (worlds, observers, others), to the nearer of the two
         edge[:, torch.arange(agent_count), torch.arange(agent_count)] = float('inf') # not itself
         order = edge.argsort(dim=-1)[..., :slots] # (worlds, observers, slots)

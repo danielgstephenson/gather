@@ -59,12 +59,14 @@ class Bot(nn.Module):
         star_vector_count = (star_token_size - 1 - star_scalar_count) // 2 # the seen flag is a mask, not a feature
         rock_vector_count = (rock_token_size - 1 - rock_scalar_count) // 2
         boundary_vector_count = (boundary_token_size - 1 - boundary_scalar_count) // 2
+        other_agent_vector_count = (other_agent_token_size - 1 - other_agent_scalar_count) // 2
         self.observer_embed = EquivariantBlock(observer_scalar_count, observer_vector_count, *counts)
         def with_observer(scalars: int, vectors: int) -> EquivariantBlock: # the other tokens are embedded with it
             return EquivariantBlock(scalars + observer_scalar_count, vectors + observer_vector_count, *counts)
         self.boundary_embed = with_observer(boundary_scalar_count, boundary_vector_count)
         self.star_embed = with_observer(star_scalar_count, star_vector_count)
         self.rock_embed = with_observer(rock_scalar_count, rock_vector_count)
+        self.other_agent_embed = with_observer(other_agent_scalar_count, other_agent_vector_count)
         self.pool1 = EquivariantPool(scalar_count, vector_count, heads) # the tokens of one view into one bundle
         self.compare1 = EquivariantBlock(scalar_count, vector_count, *counts) # the first place one token meets another
         self.recall2 = Recall(scalar_count, vector_count, heads, ring_stride1) # recent memories, starting at zero
@@ -85,16 +87,20 @@ class Bot(nn.Module):
         boundary = archive.boundary.flatten(end_dim=-3) # (batch, 1, 3)
         stars = archive.stars.flatten(end_dim=-3) # (batch, star_view_count, 4)
         rocks = archive.rocks.flatten(end_dim=-3) # (batch, rock_view_count, 6)
+        other_agents = archive.other_agents.flatten(end_dim=-3) # (batch, other_agent_view_count, 9)
         batch = stars.shape[0]
         embedded = self.observer_embed(observer)
         observer_token = Bundle(embedded.scalars[:, None, :], embedded.vectors[:, None, :]) # (batch, 1, ...)
         boundary_tokens, boundary_hidden = self.embed(self.boundary_embed, boundary, boundary_scalar_count, observer)
         star_tokens, star_hidden = self.embed(self.star_embed, stars, star_scalar_count, observer)
         rock_tokens, rock_hidden = self.embed(self.rock_embed, rocks, rock_scalar_count, observer)
-        tokens = concat([observer_token, boundary_tokens, star_tokens, rock_tokens], dim=1) # (batch, token_count, ...)
+        embed_other = (self.other_agent_embed, other_agents, other_agent_scalar_count)
+        other_tokens, other_hidden = self.embed(*embed_other, observer)
+        tokens = [observer_token, boundary_tokens, star_tokens, rock_tokens, other_tokens]
         observer_hidden = torch.zeros(batch, 1, dtype=torch.bool) # the observer token is never hidden
-        hidden = torch.cat([observer_hidden, boundary_hidden, star_hidden, rock_hidden], dim=1) # (batch, token_count)
-        return pack(self.compare1(self.pool1(tokens, hidden))) # (batch, scalar_count), (batch, vector_count)
+        hidden = [observer_hidden, boundary_hidden, star_hidden, rock_hidden, other_hidden]
+        pooled = self.pool1(concat(tokens, dim=1), torch.cat(hidden, dim=1)) # over (batch, token_count, ...)
+        return pack(self.compare1(pooled)) # (batch, scalar_count), (batch, vector_count)
     def recall(self, archive: Archive, summary1: Bundle, memories1: Bag, memories2: Bag) -> tuple[Bundle, Bundle]:
         position = archive.position.flatten(end_dim=-2) # (batch, 2)
         time = archive.time.flatten(end_dim=-2) # (batch, 1)

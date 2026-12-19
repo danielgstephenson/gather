@@ -26,7 +26,7 @@ export class Messenger {
   io: IOServer
   sim: Simulation
   actions = range(agentCount).map(_ => 0)
-  agentIds: number[] = []
+  harvesterIds: number[] = []
   players: Player[] = []
 
   constructor() {
@@ -43,7 +43,7 @@ export class Messenger {
     this.app.use(express.static(publicDir, { index: false }))
     this.sim = new Simulation()
     this.sim.onInit = (message: InitMessage) => {
-      this.agentIds = range(message.orbs.length).filter(i => message.orbs[i].type === 'agent')
+      this.harvesterIds = range(message.orbs.length).filter(i => message.orbs[i].goal === 'harvest')
       this.io.emit('init', message)
       this.token = `${Math.random()}`
       this.io.emit('token', this.token)
@@ -64,7 +64,7 @@ export class Messenger {
       if (this.sim.init != null) socket.emit('init', this.sim.init)
       if (this.sim.stars != null) socket.emit('stars', this.sim.stars)
       const takenIds = this.players.map(player => player.id)
-      const openIds = this.agentIds.filter(id => !takenIds.includes(id))
+      const openIds = this.harvesterIds.filter(id => !takenIds.includes(id))
       const id = openIds.length > 0 ? Math.min(...openIds) : null
       const player = { socket, id, action: 0 }
       this.players.push(player)
