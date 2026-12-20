@@ -65,12 +65,16 @@ rock_token_size = 6 # radius 1, offset 2, velocity 2, seen 1
 rock_scalar_count = 1
 boundary_token_size = 3 # offset 2, seen 1
 boundary_scalar_count = 0
-other_agent_token_size = 9 # offset 2, velocity 2, blade offset 2, blade velocity 2, seen 1
+hazard_token_size = 5 # offset 2, velocity 2, seen 1
+hazard_scalar_count = 0
+other_agent_token_size = 9 # offset 2, velocity 2, blade offset 2, blade velocity 2, seen 1: a harvester or an attacker
 other_agent_scalar_count = 0
 
 star_view_count = 8
 rock_view_count = 8
-other_agent_view_count = 4 # a placeholder: how many other agents an agent can attend to
+hazard_view_count = 8
+harvester_view_count = 4 # how many other harvesters an agent can attend to
+attacker_view_count = 3 # how many other attackers
 
 hold_time = 0.5 # the mean time an action stays in force (in seconds)
 action_noise = 0.2

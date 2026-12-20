@@ -32,10 +32,11 @@ sim = Simulation(world_count, 50)
 reset(sim, torch.ones(world_count, dtype=torch.bool))
 for _ in range(100): step(sim) # some play with the present model, so that the observations are varied
 archive = sim.observation
-if not bool(archive.other_agents[..., -1].any()): # no other agent in view, as with one agent per world: make some up
-    made = torch.randn_like(archive.other_agents) # anything for the offsets and velocities
+for name in ('hazards', 'harvesters', 'attackers'):
+    if bool(getattr(archive, name)[..., -1].any()): continue
+    made = torch.randn_like(getattr(archive, name)) # none of them in view: make some up, with anything for the vectors
     made[..., -1] = (torch.rand_like(made[..., -1]) < 0.6).to(made.dtype) # most of them seen
-    archive = archive._replace(other_agents=made * made[..., -1:]) # a hidden token is all zeros
+    archive = archive._replace(**{name: made * made[..., -1:]}) # a hidden token is all zeros
 bot = Bot()
 count = sum(p.numel() for p in bot.parameters())
 print(f'parameters: {count}')
@@ -57,7 +58,8 @@ def changed(other: Archive) -> bool: # whether the summary of another archive di
     return differ(join(bot.encode1(other)), joined)
 
 kinds = (('stars', star_scalar_count), ('rocks', rock_scalar_count), ('boundary', boundary_scalar_count),
-         ('other_agents', other_agent_scalar_count))
+         ('hazards', hazard_scalar_count), ('harvesters', other_agent_scalar_count),
+         ('attackers', other_agent_scalar_count))
 for name, scalar_count in kinds:
     tokens = getattr(archive, name)
     turned = turn_tokens(tokens, scalar_count, 1.0)
@@ -65,7 +67,7 @@ for name, scalar_count in kinds:
     noise = torch.where(tokens[..., -1:] < 0.5, torch.randn_like(tokens), tokens) # anything at all in a hidden token
     noise[..., -1] = tokens[..., -1] # but the same seen flags
     check(f'encode1: ignores what a hidden token of the {name} holds', not changed(archive._replace(**{name: noise})))
-for name in ('stars', 'rocks', 'other_agents'):
+for name in ('stars', 'rocks', 'hazards', 'harvesters', 'attackers'):
     tokens = getattr(archive, name)
     order = torch.randperm(tokens.shape[2])
     check(f'encode1: ignores the order of the {name}', not changed(archive._replace(**{name: tokens[:, :, order]})))
@@ -173,13 +175,14 @@ def made_at(tick: int) -> tuple[Bundle, Tensor, Tensor]: # a different summary, 
     return Bundle(summary.scalars + tick, summary.vectors * (tick + 1)), archive.position + tick, archive.time + tick
 
 stride = ring_stride1
+everyone = torch.ones(agent_count, dtype=torch.bool) # (agents,), the rings are tested with every agent at once
 ring = Ring(world_count, 32, 16, stride)
-check('ring: nothing is remembered at first', bool(ring.read_all(0).hidden.all()))
+check('ring: nothing is remembered at first', bool(ring.read_all(0, everyone).hidden.all()))
 check('ring: a memory is due at every stride', ring.is_due(3 * stride) and not ring.is_due(3 * stride + 1))
 last = memory_size + 5 # more ticks than the ring has slots, so the oldest are overwritten
 for tick in range(last + 1):
-    ring.write(tick * stride, *made_at(tick))
-memories = ring.read_all(last * stride + 1) # just after the last memory was written
+    ring.write(tick * stride, *made_at(tick), everyone)
+memories = ring.read_all(last * stride + 1, everyone) # just after the last memory was written
 check('ring: a bag is a window of memories', memories.summaries.scalars.shape == (batch, window_width, 32)
       and memories.summaries.vectors.shape == (batch, window_width, 16) and memories.summaries.vectors.is_complex()
       and not bool(memories.hidden.any()))
@@ -192,27 +195,28 @@ def holds(memories: Bag, k: int, tick: int) -> bool: # whether the bag's memory 
 
 newest_first = all(holds(memories, k, last - k) for k in range(window_width))
 check('ring: the bag holds what was written, the newest memory first', newest_first)
-at_write = ring.read_all(last * stride) # at the step of the last write, which comes after the bot has thought
+at_write = ring.read_all(last * stride, everyone) # at the step of the last write, which comes after the bot has thought
 check('ring: a bag holds only memories from before its step', holds(at_write, 0, last - 1))
-earlier = ring.read_all((last - 8) * stride + 1) # the bag of eight ticks ago, as training reads it after the block
+earlier = ring.read_all((last - 8) * stride + 1, everyone) # the bag of eight ticks ago, as training reads it
 check('ring: an earlier bag can still be read',
       holds(earlier, 0, last - 8) and holds(earlier, window_width - 1, last - 8 - window_width + 1))
 young = Ring(world_count, 32, 16, stride)
 for tick in range(4):
-    young.write(tick * stride, *made_at(tick))
-few = young.read_all(3 * stride + 1)
+    young.write(tick * stride, *made_at(tick), everyone)
+few = young.read_all(3 * stride + 1, everyone)
 check('ring: slots never written are hidden', bool((~few.hidden[:, :4]).all()) and bool(few.hidden[:, 4:].all()))
 chosen = torch.arange(world_count) < 10
 ring.clear(chosen)
-cleared = ring.read_all(last * stride + 1).hidden.unflatten(0, (world_count, agent_count))
+cleared = ring.read_all(last * stride + 1, everyone).hidden.unflatten(0, (world_count, agent_count))
 check('ring: a cleared world forgets everything, and no other does',
       bool(cleared[chosen].all()) and not bool(cleared[~chosen].any()))
 turned_ring = Ring(world_count, 32, 16, stride)
 for tick in range(last + 1):
     made, place, when = made_at(tick)
-    turned_ring.write(tick * stride, turn(made, 1.0), turn_tokens(place, 0, 1.0, flagged=False), when)
+    turned_place = turn_tokens(place, 0, 1.0, flagged=False)
+    turned_ring.write(tick * stride, turn(made, 1.0), turned_place, when, everyone)
 ring.hidden[:] = turned_ring.hidden # undo the clearing
-memories, turned = ring.read_all(last * stride + 1), turned_ring.read_all(last * stride + 1)
+memories, turned = ring.read_all(last * stride + 1, everyone), turned_ring.read_all(last * stride + 1, everyone)
 expected = turn_memories(memories, 1.0)
 check('ring: writing turned summaries gives the turned bag',
       close(turned.summaries.vectors, expected.summaries.vectors) and close(turned.position, expected.position))

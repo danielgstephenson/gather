@@ -4,7 +4,7 @@ from torch import Tensor
 from config import *
 from bot import Bot
 from orb import Attacker, Entity, Harvester, Hazard, Orb, Rock, Star, Agent, Blade
-from observe import Archive, observe
+from observe import Archive, observe, select
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn
 from memory import Ring, remember, get_bags
 from vectors import get_random_vectors, magnitude
@@ -97,15 +97,18 @@ class Simulation:
         tokens = observation[:-2] # every field but the position and the time
         sizes = tuple(field.shape[-1] for field in tokens) # in the order of the archive's fields
         expected = (observer_token_size, boundary_token_size, star_token_size, rock_token_size)
-        expected = (*expected, other_agent_token_size)
+        expected = (*expected, hazard_token_size, other_agent_token_size, other_agent_token_size)
         assert sizes == expected, sizes # config must agree with what observe produces
-        self.model = Bot()
+        self.harvester_model = Bot() # steers the harvesters
+        self.attacker_model = Bot() # steers the attackers
         self.archive = Archive(
             observer=self.get_buffer(self.observation.observer), # (worlds, agents, block_size, 7)
             boundary=self.get_buffer(self.observation.boundary), # (worlds, agents, block_size, 1, 3)
             stars=self.get_buffer(self.observation.stars), # (worlds, agents, block_size, star_view_count, 4)
             rocks=self.get_buffer(self.observation.rocks), # (worlds, agents, block_size, rock_view_count, 6)
-            other_agents=self.get_buffer(self.observation.other_agents), # (..., other_agent_view_count, 9)
+            hazards=self.get_buffer(self.observation.hazards), # (worlds, agents, block_size, hazard_view_count, 5)
+            harvesters=self.get_buffer(self.observation.harvesters), # (..., harvester_view_count, 9)
+            attackers=self.get_buffer(self.observation.attackers), # (..., attacker_view_count, 9)
             position=self.get_buffer(self.observation.position), # (worlds, agents, block_size, 2)
             time=self.get_buffer(self.observation.time) # (worlds, agents, block_size, 1)
         )
@@ -115,7 +118,7 @@ class Simulation:
         self.deaths = torch.zeros(self.world_count, agent_count, self.block_size, dtype=torch.bool) # if it died
         self.cursor = 0
         self.step_count = 0 # steps taken since the simulation was built
-        counts = (self.model.scalar_count, self.model.vector_count) # what a summary holds
+        counts = (self.harvester_model.scalar_count, self.harvester_model.vector_count) # what a summary holds
         self.memories1 = Ring(self.world_count, *counts, ring_stride1) # a level 1 token at every tick
         self.memories2 = Ring(self.world_count, *counts, ring_stride2) # a level 2 token at every window_width ticks
     def get_buffer(self, value: Tensor) -> Tensor:
@@ -139,13 +142,20 @@ def record(sim: Simulation, observation: Archive, reward: Tensor, opportunity: T
     sim.deaths[:, :, sim.cursor] = dead # (worlds, agents), whether the bot was killed at this step
     sim.cursor = (sim.cursor + 1) % sim.block_size
 
+# think gives what every agent would do now, each kind of agent thinking with its own model and its own memories
+def think(sim: Simulation) -> Tensor:
+    choice = torch.zeros_like(sim.action) # (worlds, agents)
+    for model, kind in ((sim.harvester_model, sim.is_harvester), (sim.attacker_model, sim.is_attacker)):
+        archive = select(sim.observation, kind) # what the agents of that kind observe
+        choice[:, kind], token1, token2 = model.think(archive, *get_bags(sim, kind)) # memories from before this step
+        remember(sim, token1, token2, kind)
+    return choice
+
 def step(sim: Simulation):
     observation = sim.observation
     score = sim.score.clone() # (worlds, agents), before the step
     if sim.step_count % choice_stride == 0: # the bot thinks, and may get to choose, only on these steps
-        choice, token1, token2 = sim.model.think(sim.observation, *get_bags(sim)) # memories from before this step
-        remember(sim, token1, token2)
-        opportunity = choose(sim, choice)
+        opportunity = choose(sim, think(sim))
     else:
         opportunity = torch.zeros_like(sim.action, dtype=torch.bool) # (worlds, agents), no choices on other steps
     push(sim)

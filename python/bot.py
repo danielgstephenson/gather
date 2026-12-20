@@ -51,7 +51,7 @@ class ThrustHead(nn.Module): # one number for each thrust, which follows a globa
         return super().__call__(bundle)
 
 class Bot(nn.Module):
-    def __init__(self, scalar_count: int = 32, vector_count: int = 16, heads: int = 4, narrow_count: int = 4):
+    def __init__(self, scalar_count: int = 32, vector_count: int = 16, heads: int = 8, narrow_count: int = 4):
         super().__init__()
         self.scalar_count, self.vector_count = scalar_count, vector_count # what a summary holds, for the rings
         counts = (scalar_count, vector_count, narrow_count) # what every block gives, and how many vectors it compares
@@ -59,6 +59,7 @@ class Bot(nn.Module):
         star_vector_count = (star_token_size - 1 - star_scalar_count) // 2 # the seen flag is a mask, not a feature
         rock_vector_count = (rock_token_size - 1 - rock_scalar_count) // 2
         boundary_vector_count = (boundary_token_size - 1 - boundary_scalar_count) // 2
+        hazard_vector_count = (hazard_token_size - 1 - hazard_scalar_count) // 2
         other_agent_vector_count = (other_agent_token_size - 1 - other_agent_scalar_count) // 2
         self.observer_embed = EquivariantBlock(observer_scalar_count, observer_vector_count, *counts)
         def with_observer(scalars: int, vectors: int) -> EquivariantBlock: # the other tokens are embedded with it
@@ -66,7 +67,9 @@ class Bot(nn.Module):
         self.boundary_embed = with_observer(boundary_scalar_count, boundary_vector_count)
         self.star_embed = with_observer(star_scalar_count, star_vector_count)
         self.rock_embed = with_observer(rock_scalar_count, rock_vector_count)
-        self.other_agent_embed = with_observer(other_agent_scalar_count, other_agent_vector_count)
+        self.hazard_embed = with_observer(hazard_scalar_count, hazard_vector_count)
+        self.harvester_embed = with_observer(other_agent_scalar_count, other_agent_vector_count) # another harvester
+        self.attacker_embed = with_observer(other_agent_scalar_count, other_agent_vector_count) # another attacker
         self.pool1 = EquivariantPool(scalar_count, vector_count, heads) # the tokens of one view into one bundle
         self.compare1 = EquivariantBlock(scalar_count, vector_count, *counts) # the first place one token meets another
         self.recall2 = Recall(scalar_count, vector_count, heads, ring_stride1) # recent memories, starting at zero
@@ -87,18 +90,25 @@ class Bot(nn.Module):
         boundary = archive.boundary.flatten(end_dim=-3) # (batch, 1, 3)
         stars = archive.stars.flatten(end_dim=-3) # (batch, star_view_count, 4)
         rocks = archive.rocks.flatten(end_dim=-3) # (batch, rock_view_count, 6)
-        other_agents = archive.other_agents.flatten(end_dim=-3) # (batch, other_agent_view_count, 9)
+        hazards = archive.hazards.flatten(end_dim=-3) # (batch, hazard_view_count, 5)
+        harvesters = archive.harvesters.flatten(end_dim=-3) # (batch, harvester_view_count, 9)
+        attackers = archive.attackers.flatten(end_dim=-3) # (batch, attacker_view_count, 9)
         batch = stars.shape[0]
         embedded = self.observer_embed(observer)
         observer_token = Bundle(embedded.scalars[:, None, :], embedded.vectors[:, None, :]) # (batch, 1, ...)
         boundary_tokens, boundary_hidden = self.embed(self.boundary_embed, boundary, boundary_scalar_count, observer)
         star_tokens, star_hidden = self.embed(self.star_embed, stars, star_scalar_count, observer)
         rock_tokens, rock_hidden = self.embed(self.rock_embed, rocks, rock_scalar_count, observer)
-        embed_other = (self.other_agent_embed, other_agents, other_agent_scalar_count)
-        other_tokens, other_hidden = self.embed(*embed_other, observer)
-        tokens = [observer_token, boundary_tokens, star_tokens, rock_tokens, other_tokens]
+        hazard_tokens, hazard_hidden = self.embed(self.hazard_embed, hazards, hazard_scalar_count, observer)
+        embed_harvesters = (self.harvester_embed, harvesters, other_agent_scalar_count)
+        harvester_tokens, harvester_hidden = self.embed(*embed_harvesters, observer)
+        embed_attackers = (self.attacker_embed, attackers, other_agent_scalar_count)
+        attacker_tokens, attacker_hidden = self.embed(*embed_attackers, observer)
+        tokens = [observer_token, boundary_tokens, star_tokens, rock_tokens, hazard_tokens]
+        tokens = [*tokens, harvester_tokens, attacker_tokens]
         observer_hidden = torch.zeros(batch, 1, dtype=torch.bool) # the observer token is never hidden
-        hidden = [observer_hidden, boundary_hidden, star_hidden, rock_hidden, other_hidden]
+        hidden = [observer_hidden, boundary_hidden, star_hidden, rock_hidden, hazard_hidden]
+        hidden = [*hidden, harvester_hidden, attacker_hidden]
         pooled = self.pool1(concat(tokens, dim=1), torch.cat(hidden, dim=1)) # over (batch, token_count, ...)
         return pack(self.compare1(pooled)) # (batch, scalar_count), (batch, vector_count)
     def recall(self, archive: Archive, summary1: Bundle, memories1: Bag, memories2: Bag) -> tuple[Bundle, Bundle]:

@@ -1,7 +1,6 @@
 import os
-
-from orb import Agent
 os.environ.setdefault('GATHER_DEVICE', 'cpu')
+from orb import Agent
 from checkpoint import load_checkpoint
 import json, queue, sys, threading, time
 import torch
@@ -60,10 +59,14 @@ def parse_actions(values, slot_of: dict[int, int]) -> dict[int, int] | None:
 
 sim = Simulation(world_count=1)
 reset(sim, torch.ones(1, dtype=torch.bool))
-sim.model.eval()
+sim.harvester_model.eval()
+sim.attacker_model.eval()
 sim.action_noise = 0.2
 sim.hold_time = 0.5
-load_checkpoint(sim.model, sim.device)
+checkpoint = load_checkpoint(sim.device)
+if checkpoint is not None:
+    sim.harvester_model.load_state_dict(checkpoint['harvester']['model'])
+    sim.attacker_model.load_state_dict(checkpoint['attacker']['model'])
 
 def main():
     torch.set_num_threads(1)

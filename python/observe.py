@@ -12,7 +12,9 @@ class Archive(NamedTuple):
     boundary: Tensor # (..., 1, boundary_token_size)
     stars: Tensor # (..., star_view_count, star_token_size)
     rocks: Tensor # (..., rock_view_count, rock_token_size)
-    other_agents: Tensor # (..., other_agent_view_count, other_agent_token_size)
+    hazards: Tensor # (..., hazard_view_count, hazard_token_size)
+    harvesters: Tensor # (..., harvester_view_count, other_agent_token_size), the other harvesters
+    attackers: Tensor # (..., attacker_view_count, other_agent_token_size), the other attackers
     position: Tensor # (..., 2), where the observer was, absolute; the model only ever uses differences
     time: Tensor # (..., 1), when the observation was taken
 
@@ -66,30 +68,51 @@ def near_rock_tokens(sim: Simulation, k: int) -> Tensor:
     tokens = tokens * tokens[..., -1:] # all zero when out of view
     return tokens[:, :, :k, :] # (worlds, agents, k, 6), the nearest k
 
-# One token for each other agent together with its blade, both measured from the observer.
-# The token is shown when any part of the other agent or of its blade is in view, and then all of it is shown.
-def near_other_agent_tokens(sim: Simulation, k: int) -> Tensor:
+def near_hazard_tokens(sim: Simulation, k: int) -> Tensor:
     own_position = sim.position[:, sim.agent_ids] # (worlds, agents, 2)
+    offset = sim.position[:, None, sim.hazard_ids] - own_position[:, :, None, :] # (worlds, agents, hazards, 2)
+    shape = offset.shape[:3] # (worlds, agents, hazards)
+    velocity = sim.velocity[:, None, sim.hazard_ids].expand(*shape, 2) / max_speed # as many as the offsets
+    radius = sim.radius[:, None, sim.hazard_ids, None] # (worlds, 1, hazards, 1)
+    distance = magnitude(offset, keepdim=True) - radius # (worlds, agents, hazards, 1), to the hazard's edge
+    seen = (distance < view_radius).to(physics_dtype) # (worlds, agents, hazards, 1), 1 with any part in view
+    tokens = torch.cat([offset / view_radius, velocity, seen], dim=-1) # (worlds, agents, hazards, 5)
+    order = distance.argsort(dim=2) # (worlds, agents, hazards, 1), nearest edge first
+    tokens = torch.take_along_dim(tokens, order, dim=2) # sorted by distance
+    tokens = tokens * tokens[..., -1:] # all zero when out of view
+    tokens = tokens[:, :, :k, :] # the nearest k, or every hazard if there are fewer
+    spare = torch.zeros(*tokens.shape[:2], k - tokens.shape[2], tokens.shape[3], dtype=physics_dtype) # hidden tokens
+    return torch.cat([tokens, spare], dim=2) # (worlds, agents, k, 5)
+
+# One token for each other agent of one kind together with its blade, both measured from the observer.
+# The token is shown when any part of the other agent or of its blade is in view, and then all of it is shown.
+# Inputs: kind (agents,), true for the agents of that kind, and k, how many tokens to give
+def near_other_agent_tokens(sim: Simulation, kind: Tensor, k: int) -> Tensor:
+    own_position = sim.position[:, sim.agent_ids] # (worlds, agents, 2)
+    agent_ids, blade_ids = sim.agent_ids[kind], sim.blade_ids[kind] # (others,), that kind and their blades
     def get_offset(ids: Tensor) -> Tensor: # (worlds, observers, others, 2), from each observer to each other's orb
         return sim.position[:, None, ids] - own_position[:, :, None, :]
     def get_velocity(ids: Tensor) -> Tensor: # (worlds, observers, others, 2)
         return sim.velocity[:, None, ids].expand(-1, agent_count, -1, -1) / max_speed
-    offset, blade_offset = get_offset(sim.agent_ids), get_offset(sim.blade_ids)
-    radius, blade_radius = sim.radius[:, None, sim.agent_ids, None], sim.radius[:, None, sim.blade_ids, None]
+    offset, blade_offset = get_offset(agent_ids), get_offset(blade_ids)
+    radius, blade_radius = sim.radius[:, None, agent_ids, None], sim.radius[:, None, blade_ids, None]
     distance = magnitude(offset, keepdim=True) - radius # (worlds, observers, others, 1), to the other's edge
     blade_distance = magnitude(blade_offset, keepdim=True) - blade_radius # to the edge of its blade
     distance = torch.minimum(distance, blade_distance) # to whichever of the two is nearer
-    distance = distance.masked_fill(sim.is_self[None, :, :, None], float('inf')) # an agent is not its own other
+    distance = distance.masked_fill(sim.is_self[None, :, kind, None], float('inf')) # not its own other
     seen = (distance < view_radius).to(physics_dtype) # (worlds, observers, others, 1), 1 with any part in view
-    velocity, blade_velocity = get_velocity(sim.agent_ids), get_velocity(sim.blade_ids)
+    velocity, blade_velocity = get_velocity(agent_ids), get_velocity(blade_ids)
     vectors = [offset / view_radius, velocity, blade_offset / view_radius, blade_velocity]
     tokens = torch.cat([*vectors, seen], dim=-1) # (worlds, observers, others, 9)
     order = distance.argsort(dim=2) # (worlds, observers, others, 1), nearest edge first, the observer itself last
     tokens = torch.take_along_dim(tokens, order, dim=2) # sorted by distance
     tokens = tokens * tokens[..., -1:] # all zero when out of view
-    tokens = tokens[:, :, :k, :] # the nearest k, or every agent if there are fewer
+    tokens = tokens[:, :, :k, :] # the nearest k, or every agent of that kind if there are fewer
     spare = torch.zeros(*tokens.shape[:2], k - tokens.shape[2], tokens.shape[3], dtype=physics_dtype) # hidden tokens
     return torch.cat([tokens, spare], dim=2) # (worlds, agents, k, 9)
+
+def select(archive: Archive, kind: Tensor) -> Archive: # the observations of one kind of agent, kind being (agents,)
+    return Archive(*(field[:, kind] for field in archive)) # each field is (worlds, agents, ...)
 
 def observe(sim: Simulation) -> Archive:
     return Archive(
@@ -97,7 +120,9 @@ def observe(sim: Simulation) -> Archive:
         boundary=boundary_tokens(sim),
         stars=near_star_tokens(sim, star_tokens(sim), star_view_count),
         rocks=near_rock_tokens(sim, rock_view_count),
-        other_agents=near_other_agent_tokens(sim, other_agent_view_count),
+        hazards=near_hazard_tokens(sim, hazard_view_count),
+        harvesters=near_other_agent_tokens(sim, sim.is_harvester, harvester_view_count),
+        attackers=near_other_agent_tokens(sim, sim.is_attacker, attacker_view_count),
         position=sim.position[:, sim.agent_ids, :],
         time=sim.time[:, None, :].expand(-1, agent_count, -1).clone()
     )

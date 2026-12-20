@@ -22,7 +22,9 @@ def turn_archive(archive: Archive, angle: float) -> Archive: # the same observat
         boundary=turn_tokens(archive.boundary, boundary_scalar_count, angle),
         stars=turn_tokens(archive.stars, star_scalar_count, angle),
         rocks=turn_tokens(archive.rocks, rock_scalar_count, angle),
-        other_agents=turn_tokens(archive.other_agents, other_agent_scalar_count, angle),
+        hazards=turn_tokens(archive.hazards, hazard_scalar_count, angle),
+        harvesters=turn_tokens(archive.harvesters, other_agent_scalar_count, angle),
+        attackers=turn_tokens(archive.attackers, other_agent_scalar_count, angle),
         position=turn_tokens(archive.position, 0, angle, flagged=False),
         time=archive.time)
 
@@ -102,24 +104,41 @@ if __name__ == '__main__':
     check('rocks: the second vector is the velocity', close(rocks.vectors[..., 1][seen], velocity[seen]))
     check('rocks: a hidden token is all zeros', bool((archive.rocks[rock_hidden] == 0).all()))
 
-    # the other agents, each with its blade
-    others, other_hidden = read(archive.other_agents, other_agent_scalar_count)
-    slots = min(other_agent_view_count, agent_count - 1) # the tokens that can hold another agent
-    check('other agents: no scalars and 4 vectors', others.scalars.shape[-1] == 0 and others.vectors.shape[-1] == 4)
-    check('other agents: as many tokens as the view count', archive.other_agents.shape[2] == other_agent_view_count)
-    check('other agents: a hidden token is all zeros', bool((archive.other_agents[other_hidden] == 0).all()))
-    check('other agents: a token beyond the number of agents is hidden', bool(other_hidden[..., slots:].all()))
-    if agent_count == 1:
-        check('other agents: an agent alone in its world sees none', bool(other_hidden.all()))
-    else:
+    # the hazards
+    hazards, hazard_hidden = read(archive.hazards, hazard_scalar_count)
+    slots = min(hazard_view_count, hazard_count) # the tokens that can hold a hazard
+    check('hazards: no scalars and 2 vectors', hazards.scalars.shape[-1] == 0 and hazards.vectors.shape[-1] == 2)
+    check('hazards: as many tokens as the view count', archive.hazards.shape[2] == hazard_view_count)
+    check('hazards: a hidden token is all zeros', bool((archive.hazards[hazard_hidden] == 0).all()))
+    check('hazards: a token beyond the number of hazards is hidden', bool(hazard_hidden[..., slots:].all()))
+    if hazard_count > 0:
+        order, seen, offset = nearest(sim.hazard_ids, sim.radius[:, sim.hazard_ids], slots)
+        hazard_velocity = sim.velocity[:, None, sim.hazard_ids].expand(-1, agent_count, -1, -1) / max_speed
+        velocity = as_complex(torch.take_along_dim(hazard_velocity, order[..., None].expand(*order.shape, 2), dim=2))
+        shown = hazards.vectors[:, :, :slots]
+        check('hazards: hidden exactly when no part is in view',
+              bool((hazard_hidden[..., :slots] == ~seen).all()) and bool(seen.any()))
+        check('hazards: the first vector is the offset', close(shown[..., 0][seen], offset[seen]))
+        check('hazards: the second vector is the velocity', close(shown[..., 1][seen], velocity[seen]))
+
+    # the other agents of each kind, each with its blade
+    def check_others(name: str, tokens: Tensor, kind: Tensor, view_count: int):
+        others, other_hidden = read(tokens, other_agent_scalar_count)
+        agent_ids, blade_ids = sim.agent_ids[kind], sim.blade_ids[kind] # the agents of that kind and their blades
+        slots = min(view_count, len(agent_ids)) # the tokens that can hold an agent of that kind
+        check(f'{name}: no scalars and 4 vectors', others.scalars.shape[-1] == 0 and others.vectors.shape[-1] == 4)
+        check(f'{name}: as many tokens as the view count', tokens.shape[2] == view_count)
+        check(f'{name}: a hidden token is all zeros', bool((tokens[other_hidden] == 0).all()))
+        check(f'{name}: a token beyond the number of them is hidden', bool(other_hidden[..., slots:].all()))
+        if slots == 0: return
         def from_observer(vectors: Tensor) -> Tensor: # (worlds, observers, others, 2), to each other's orb
             return vectors[:, None, :, :] - own_position[:, :, None, :]
-        to_agent = from_observer(sim.position[:, sim.agent_ids])
-        to_blade = from_observer(sim.position[:, sim.blade_ids])
-        agent_edge = to_agent.norm(dim=-1) - sim.radius[:, None, sim.agent_ids] # each agent has its own radius
-        blade_edge = to_blade.norm(dim=-1) - sim.radius[:, None, sim.blade_ids]
+        to_agent = from_observer(sim.position[:, agent_ids])
+        to_blade = from_observer(sim.position[:, blade_ids])
+        agent_edge = to_agent.norm(dim=-1) - sim.radius[:, None, agent_ids] # each agent has its own radius
+        blade_edge = to_blade.norm(dim=-1) - sim.radius[:, None, blade_ids]
         edge = torch.minimum(agent_edge, blade_edge) # (worlds, observers, others), to the nearer of the two
-        edge[:, torch.arange(agent_count), torch.arange(agent_count)] = float('inf') # not itself
+        edge = edge.masked_fill(sim.is_self[None, :, kind], float('inf')) # not itself
         order = edge.argsort(dim=-1)[..., :slots] # (worlds, observers, slots)
         seen = torch.take_along_dim(edge, order, dim=-1) < view_radius
         def pick(vectors: Tensor) -> Tensor: # the same others, in the same order, as complex numbers
@@ -127,21 +146,23 @@ if __name__ == '__main__':
         def spread(vectors: Tensor) -> Tensor: # (worlds, others, 2) to (worlds, observers, others, 2)
             return vectors[:, None].expand(-1, agent_count, -1, -1)
         shown = others.vectors[:, :, :slots]
-        check('other agents: hidden exactly when no part of the agent or its blade is in view',
+        check(f'{name}: hidden exactly when no part of the agent or its blade is in view',
               bool((other_hidden[..., :slots] == ~seen).all()) and bool(seen.any()))
-        check('other agents: the first vector is the offset to the agent',
+        check(f'{name}: the first vector is the offset to the agent',
               close(shown[..., 0][seen], pick(to_agent / view_radius)[seen]))
-        check('other agents: the second vector is its velocity',
-              close(shown[..., 1][seen], pick(spread(sim.velocity[:, sim.agent_ids]) / max_speed)[seen]))
-        check('other agents: the third vector is the offset to its blade',
+        check(f'{name}: the second vector is its velocity',
+              close(shown[..., 1][seen], pick(spread(sim.velocity[:, agent_ids]) / max_speed)[seen]))
+        check(f'{name}: the third vector is the offset to its blade',
               close(shown[..., 2][seen], pick(to_blade / view_radius)[seen]))
-        check('other agents: the fourth vector is the velocity of its blade',
-              close(shown[..., 3][seen], pick(spread(sim.velocity[:, sim.blade_ids]) / max_speed)[seen]))
-        check('other agents: an agent is never one of its own others', # its own offset would be zero
+        check(f'{name}: the fourth vector is the velocity of its blade',
+              close(shown[..., 3][seen], pick(spread(sim.velocity[:, blade_ids]) / max_speed)[seen]))
+        check(f'{name}: an agent is never one of its own others', # its own offset would be zero
               bool((shown[..., 0].abs()[~other_hidden[..., :slots]] > 0).all()))
         by_blade = seen & (torch.take_along_dim(agent_edge, order, dim=-1) >= view_radius)
-        check(f'other agents: shown by the blade alone in {int(by_blade.sum())} cases, with the agent out of view',
+        check(f'{name}: shown by the blade alone in {int(by_blade.sum())} cases, with the agent out of view',
               bool((~other_hidden[..., :slots])[by_blade].all()))
+    check_others('harvesters', archive.harvesters, sim.is_harvester, harvester_view_count)
+    check_others('attackers', archive.attackers, sim.is_attacker, attacker_view_count)
 
     # the boundary
     boundary, boundary_hidden = read(archive.boundary, boundary_scalar_count)
@@ -161,7 +182,9 @@ if __name__ == '__main__':
           close(turned.observer[..., 0], archive.observer[..., 0])
           and close(turned.stars[..., [0, -1]], archive.stars[..., [0, -1]])
           and close(turned.rocks[..., [0, -1]], archive.rocks[..., [0, -1]])
-          and close(turned.other_agents[..., -1], archive.other_agents[..., -1])
+          and close(turned.hazards[..., -1], archive.hazards[..., -1])
+          and close(turned.harvesters[..., -1], archive.harvesters[..., -1])
+          and close(turned.attackers[..., -1], archive.attackers[..., -1])
           and close(turned.boundary[..., -1], archive.boundary[..., -1]) and close(turned.time, archive.time))
     check('a turned archive keeps every magnitude',
           close(turned.position.norm(dim=-1), archive.position.norm(dim=-1))

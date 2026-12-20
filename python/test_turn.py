@@ -27,12 +27,12 @@ def build() -> Simulation: # the same simulation every time: the same worlds, th
     sim = Simulation(world_count, 50)
     reset(sim, torch.ones(world_count, dtype=torch.bool))
     sim.action_noise = 0.0 # a random action would not turn with the world
-    recalls, heads = (sim.model.recall2, sim.model.recall3), (sim.model.stop_head, sim.model.thrust_head)
-    for part in recalls: # wake the layers that start at zero, so that memories and advantages take part
-        for layer in (part.query_present_scalars, part.out_scalars, part.query_vectors, part.out_vectors):
-            torch.nn.init.normal_(layer.weight, std=0.1)
-    for head in heads:
-        torch.nn.init.normal_(head.net[-1].weight, std=0.3)
+    for model in (sim.harvester_model, sim.attacker_model):
+        for part in (model.recall2, model.recall3): # wake the layers that start at zero, so that memories take part
+            for layer in (part.query_present_scalars, part.out_scalars, part.query_vectors, part.out_vectors):
+                torch.nn.init.normal_(layer.weight, std=0.1)
+        for head in (model.stop_head, model.thrust_head): # and advantages
+            torch.nn.init.normal_(head.net[-1].weight, std=0.3)
     return sim
 
 def shift(action: Tensor, eighths: int) -> Tensor: # a stop stays a stop, and a thrust moves along

@@ -27,17 +27,18 @@ class Ring: # the newest memories of every agent, one written every stride steps
         self.hidden = torch.ones(shape, dtype=torch.bool) # nothing is remembered yet
     def is_due(self, step_count: int) -> bool: # whether a memory is written at this step
         return step_count % self.stride == 0
-    # Inputs:
-    #   summary: a bundle of (worlds * agents, scalar_count) and (worlds * agents, vector_count), one for every agent
-    #   position: (worlds, agents, 2) and time: (worlds, agents, 1), where and when the summary was made
-    def write(self, step_count: int, summary: Bundle, position: Tensor, time: Tensor):
+    # Inputs, where others is the number of agents of one kind:
+    #   summary: a bundle of (worlds * others, scalar_count) and (worlds * others, vector_count), one for each of them
+    #   position: (worlds, others, 2) and time: (worlds, others, 1), where and when the summary was made
+    #   kind: (agents,), true for the agents the summaries belong to
+    def write(self, step_count: int, summary: Bundle, position: Tensor, time: Tensor, kind: Tensor):
         slot = (step_count // self.stride) % memory_size # once every slot is used, the oldest is overwritten
-        lead = self.hidden.shape[:2] # (worlds, agents)
-        self.summaries.scalars[:, :, slot] = summary.scalars.reshape(*lead, -1) # written into the ring's own tensors
-        self.summaries.vectors[:, :, slot] = summary.vectors.reshape(*lead, -1)
-        self.position[:, :, slot] = position
-        self.time[:, :, slot] = time
-        self.hidden[:, :, slot] = False
+        lead = position.shape[:2] # (worlds, others)
+        self.summaries.scalars[:, kind, slot] = summary.scalars.reshape(*lead, -1) # into the ring's own tensors
+        self.summaries.vectors[:, kind, slot] = summary.vectors.reshape(*lead, -1)
+        self.position[:, kind, slot] = position
+        self.time[:, kind, slot] = time
+        self.hidden[:, kind, slot] = False
     def clear(self, chosen: Tensor): # chosen is (worlds,), the worlds that forget everything
         self.hidden[chosen] = True
     def read(self, world: Tensor, agent: Tensor, step_count: Tensor) -> Bag: # the bag each agent had at a step
@@ -46,17 +47,21 @@ class Ring: # the newest memories of every agent, one written every stride steps
         pick = (world[:, None], agent[:, None], slots) # the same memories from every tensor of the ring
         summaries = Bundle(self.summaries.scalars[pick], self.summaries.vectors[pick])
         return Bag(summaries, self.position[pick], self.time[pick], self.hidden[pick]) # (batch, window_width, ...)
-    def read_all(self, step_count: int) -> Bag: # every agent's bag at a step, (worlds * agents, window_width, ...)
+    # read_all gives the bag of every agent of one kind at a step, (worlds * others, window_width, ...)
+    def read_all(self, step_count: int, kind: Tensor) -> Bag: # kind is (agents,), true for the agents to read
         world_count = self.hidden.shape[0]
-        world = torch.arange(world_count).repeat_interleave(agent_count) # (worlds * agents,)
-        agent = torch.arange(agent_count).repeat(world_count) # (worlds * agents,)
+        others = kind.nonzero().squeeze(-1) # (others,), which agents they are
+        world = torch.arange(world_count).repeat_interleave(len(others)) # (worlds * others,)
+        agent = others.repeat(world_count) # (worlds * others,)
         return self.read(world, agent, torch.full_like(world, step_count))
 
-def get_bags(sim: Simulation) -> tuple[Bag, Bag]: # what every agent may look back on at the current step
-    return sim.memories1.read_all(sim.step_count), sim.memories2.read_all(sim.step_count)
+# get_bags gives what every agent of one kind may look back on at the current step
+def get_bags(sim: Simulation, kind: Tensor) -> tuple[Bag, Bag]:
+    return sim.memories1.read_all(sim.step_count, kind), sim.memories2.read_all(sim.step_count, kind)
 
-def remember(sim: Simulation, token1: Bundle, token2: Bundle): # each ring keeps the tokens of one level
-    position, time = sim.observation.position, sim.observation.time
+# remember keeps the tokens of one kind of agent, each ring keeping the tokens of one level
+def remember(sim: Simulation, token1: Bundle, token2: Bundle, kind: Tensor):
+    position, time = sim.observation.position[:, kind], sim.observation.time[:, kind]
     for ring, token in ((sim.memories1, token1), (sim.memories2, token2)):
         if ring.is_due(sim.step_count):
-            ring.write(sim.step_count, token, position, time)
+            ring.write(sim.step_count, token, position, time, kind)
