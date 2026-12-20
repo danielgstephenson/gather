@@ -29,9 +29,9 @@ def reset(sim: Simulation, chosen: Tensor):
     score = torch.zeros_like(sim.score) # (worlds, agents)
     sim.charge = torch.where(fresh, charge, sim.charge)
     sim.score = torch.where(fresh, score, sim.score)
+    sim.grace = torch.where(fresh, grace_steps, sim.grace) # agents may start on top of each other
     random_action = torch.randint(0, action_count, sim.action.shape) # (worlds, agents), as if chosen some time ago
     sim.action = torch.where(fresh, random_action, sim.action)
     sim.memories1.clear(chosen)
     sim.memories2.clear(chosen)
-    sim.time[chosen] = 0
     sim.observation = observe(sim)

@@ -12,7 +12,6 @@ class Archive(NamedTuple):
     boundary: Tensor # (..., 1, boundary_token_size)
     stars: Tensor # (..., star_view_count, star_token_size)
     rocks: Tensor # (..., rock_view_count, rock_token_size)
-    hazards: Tensor # (..., hazard_view_count, hazard_token_size)
     harvesters: Tensor # (..., harvester_view_count, other_agent_token_size), the other harvesters
     attackers: Tensor # (..., attacker_view_count, other_agent_token_size), the other attackers
     position: Tensor # (..., 2), where the observer was, absolute; the model only ever uses differences
@@ -68,22 +67,6 @@ def near_rock_tokens(sim: Simulation, k: int) -> Tensor:
     tokens = tokens * tokens[..., -1:] # all zero when out of view
     return tokens[:, :, :k, :] # (worlds, agents, k, 6), the nearest k
 
-def near_hazard_tokens(sim: Simulation, k: int) -> Tensor:
-    own_position = sim.position[:, sim.agent_ids] # (worlds, agents, 2)
-    offset = sim.position[:, None, sim.hazard_ids] - own_position[:, :, None, :] # (worlds, agents, hazards, 2)
-    shape = offset.shape[:3] # (worlds, agents, hazards)
-    velocity = sim.velocity[:, None, sim.hazard_ids].expand(*shape, 2) / max_speed # as many as the offsets
-    radius = sim.radius[:, None, sim.hazard_ids, None] # (worlds, 1, hazards, 1)
-    distance = magnitude(offset, keepdim=True) - radius # (worlds, agents, hazards, 1), to the hazard's edge
-    seen = (distance < view_radius).to(physics_dtype) # (worlds, agents, hazards, 1), 1 with any part in view
-    tokens = torch.cat([offset / view_radius, velocity, seen], dim=-1) # (worlds, agents, hazards, 5)
-    order = distance.argsort(dim=2) # (worlds, agents, hazards, 1), nearest edge first
-    tokens = torch.take_along_dim(tokens, order, dim=2) # sorted by distance
-    tokens = tokens * tokens[..., -1:] # all zero when out of view
-    tokens = tokens[:, :, :k, :] # the nearest k, or every hazard if there are fewer
-    spare = torch.zeros(*tokens.shape[:2], k - tokens.shape[2], tokens.shape[3], dtype=physics_dtype) # hidden tokens
-    return torch.cat([tokens, spare], dim=2) # (worlds, agents, k, 5)
-
 # One token for each other agent of one kind together with its blade, both measured from the observer.
 # The token is shown when any part of the other agent or of its blade is in view, and then all of it is shown.
 # Inputs: kind (agents,), true for the agents of that kind, and k, how many tokens to give
@@ -120,9 +103,8 @@ def observe(sim: Simulation) -> Archive:
         boundary=boundary_tokens(sim),
         stars=near_star_tokens(sim, star_tokens(sim), star_view_count),
         rocks=near_rock_tokens(sim, rock_view_count),
-        hazards=near_hazard_tokens(sim, hazard_view_count),
         harvesters=near_other_agent_tokens(sim, sim.is_harvester, harvester_view_count),
         attackers=near_other_agent_tokens(sim, sim.is_attacker, attacker_view_count),
         position=sim.position[:, sim.agent_ids, :],
-        time=sim.time[:, None, :].expand(-1, agent_count, -1).clone()
+        time=torch.full((sim.world_count, agent_count, 1), sim.step_count, dtype=torch.long)
     )

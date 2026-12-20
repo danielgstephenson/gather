@@ -3,7 +3,7 @@ import torch
 from torch import Tensor
 from config import *
 from bot import Bot
-from orb import Attacker, Entity, Harvester, Hazard, Orb, Rock, Star, Agent, Blade
+from orb import Attacker, Entity, Harvester, Orb, Rock, Star, Agent, Blade
 from observe import Archive, observe, select
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn
 from memory import Ring, remember, get_bags
@@ -18,7 +18,7 @@ class Simulation:
         self.world_count = world_count
         self.block_size = block_size
         self.device = device
-        self.time = torch.zeros(self.world_count,1,dtype=physics_dtype)
+        self.step_count = 0 # steps taken since the simulation was built
         self.entities: list[Entity] = []
         self.orbs: list[Orb] = []
         self.agents: list[Agent] = []
@@ -27,7 +27,6 @@ class Simulation:
         self.blades: list[Blade] = []
         self.rocks: list[Rock] = []
         self.stars: list[Star] = []
-        self.hazards: list[Hazard] = []
         self.action_noise = action_noise # share of the bot's choices that are made at random
         self.hold_time = hold_time # the mean time an action stays in force (in seconds)
         self.build()
@@ -41,7 +40,6 @@ class Simulation:
         self.setup_model()
     def create_orbs(self):
         for _ in range(rock_count): Rock(self)
-        for _ in range(hazard_count): Hazard(self)
         for _ in range(star_count): Star(self)
         for _ in range(harvester_count): Harvester(self)
         for _ in range(attacker_count): Attacker(self)
@@ -51,10 +49,8 @@ class Simulation:
         self.attacker_ids = torch.tensor([a.orb_index for a in self.attackers],dtype=torch.long) 
         self.star_ids = torch.tensor([b.orb_index for b in self.stars],dtype=torch.long)
         self.blade_ids = torch.tensor([b.orb_index for b in self.blades],dtype=torch.long)
-        self.hazard_ids = torch.tensor([h.orb_index for h in self.hazards],dtype=torch.long)
     def label_orbs(self):
         self.is_self = torch.eye(agent_count, dtype=torch.bool) # (agents, agents), an agent does not see itself as another agent
-        self.is_own_blade = self.agent_ids[None, :] == self.agent_ids[:, None] # (agents, blades), each agent's own blade
         self.is_harvester = torch.tensor([isinstance(a, Harvester) for a in self.agents]) # (agents,)
         self.is_attacker = torch.tensor([isinstance(a, Attacker) for a in self.agents]) # (agents,)
     def set_properties(self):
@@ -69,7 +65,6 @@ class Simulation:
         set_collision(collides, self.agent_ids, self.blade_ids, False)
         set_collision(collides, self.star_ids, torch.arange(n), False)
         set_collision(collides, self.star_ids, self.star_ids, True)
-        set_collision(collides, self.hazard_ids, self.harvester_ids, False)
         collides.fill_diagonal_(False)
         self.pair_scale = torch.where(collides, 1 / mass_factor, 0)
     def place_orbs(self):
@@ -89,15 +84,18 @@ class Simulation:
     def set_game_state(self):
         self.charge = torch.ones(self.world_count, star_count, dtype=physics_dtype) # (worlds, stars)
         self.score = torch.zeros(self.world_count, agent_count, dtype=physics_dtype) # (worlds, agents)
+        self.grace = torch.zeros(self.world_count, agent_count, dtype=torch.long) # (worlds, agents), steps of grace left
         self.pilot = torch.full((self.world_count, agent_count), -1, dtype=torch.long) # (worlds, agents), -1 means the bot decides
         self.action = torch.zeros(self.world_count, agent_count, dtype=torch.long) # (worlds, agents), the action in force
+        shape = (self.world_count, agent_count, action_count)
+        self.advantage = torch.zeros(shape, dtype=physics_dtype) # each bot's advantages when it last thought
     def setup_model(self):
         self.observation = observe(self) # each field is (worlds, agents, ...)
         observation = self.observation
         tokens = observation[:-2] # every field but the position and the time
         sizes = tuple(field.shape[-1] for field in tokens) # in the order of the archive's fields
         expected = (observer_token_size, boundary_token_size, star_token_size, rock_token_size)
-        expected = (*expected, hazard_token_size, other_agent_token_size, other_agent_token_size)
+        expected = (*expected, other_agent_token_size, other_agent_token_size)
         assert sizes == expected, sizes # config must agree with what observe produces
         self.harvester_model = Bot() # steers the harvesters
         self.attacker_model = Bot() # steers the attackers
@@ -106,7 +104,6 @@ class Simulation:
             boundary=self.get_buffer(self.observation.boundary), # (worlds, agents, block_size, 1, 3)
             stars=self.get_buffer(self.observation.stars), # (worlds, agents, block_size, star_view_count, 4)
             rocks=self.get_buffer(self.observation.rocks), # (worlds, agents, block_size, rock_view_count, 6)
-            hazards=self.get_buffer(self.observation.hazards), # (worlds, agents, block_size, hazard_view_count, 5)
             harvesters=self.get_buffer(self.observation.harvesters), # (..., harvester_view_count, 9)
             attackers=self.get_buffer(self.observation.attackers), # (..., attacker_view_count, 9)
             position=self.get_buffer(self.observation.position), # (worlds, agents, block_size, 2)
@@ -115,15 +112,15 @@ class Simulation:
         self.rewards = torch.zeros(self.world_count, agent_count, self.block_size, dtype=physics_dtype) # the reward at each step
         self.opportunities = torch.zeros(self.world_count, agent_count, self.block_size, dtype=torch.bool) # whether the bot could choose
         self.actions = torch.zeros(self.world_count, agent_count, self.block_size, dtype=torch.long) # the action in force at each step
-        self.deaths = torch.zeros(self.world_count, agent_count, self.block_size, dtype=torch.bool) # if it died
+        shape = (self.world_count, agent_count, self.block_size, 2)
+        self.deaths = torch.zeros(shape, dtype=torch.bool) # if it died: by a harvester, by an attacker
         self.cursor = 0
-        self.step_count = 0 # steps taken since the simulation was built
         counts = (self.harvester_model.scalar_count, self.harvester_model.vector_count) # what a summary holds
         self.memories1 = Ring(self.world_count, *counts, ring_stride1) # a level 1 token at every tick
         self.memories2 = Ring(self.world_count, *counts, ring_stride2) # a level 2 token at every window_width ticks
     def get_buffer(self, value: Tensor) -> Tensor:
         shape = (self.world_count, agent_count, self.block_size, *value.shape[2:]) # the value's shape, with a block dimension after agents
-        return torch.zeros(shape, dtype=physics_dtype)
+        return torch.zeros(shape, dtype=value.dtype)
     def measure(self):
         self.vector = self.position.unsqueeze(1) - self.position.unsqueeze(2) # (worlds, orbs, orbs, 2), from i to j
         self.distance = magnitude(self.vector) # (worlds, orbs, orbs)
@@ -133,13 +130,13 @@ class Simulation:
         columns = [torch.as_tensor(v, dtype=physics_dtype, device=device).expand(self.world_count) for v in values]
         return torch.stack(columns, dim=1) # (worlds, n)
 
-def record(sim: Simulation, observation: Archive, reward: Tensor, opportunity: Tensor, dead: Tensor):
+def record(sim: Simulation, observation: Archive, reward: Tensor, opportunity: Tensor, cause: Tensor):
     sim.opportunities[:, :, sim.cursor] = opportunity # (worlds, agents), whether the bot could choose at this step
     sim.actions[:, :, sim.cursor] = sim.action # (worlds, agents), the action in force during this step
     for buffer, field in zip(sim.archive, observation):
         buffer[:, :, sim.cursor] = field
     sim.rewards[:, :, sim.cursor] = reward # (worlds, agents), the change in score over the step
-    sim.deaths[:, :, sim.cursor] = dead # (worlds, agents), whether the bot was killed at this step
+    sim.deaths[:, :, sim.cursor] = cause # (worlds, agents, 2), whether the bot was killed at this step, and by what
     sim.cursor = (sim.cursor + 1) % sim.block_size
 
 # think gives what every agent would do now, each kind of agent thinking with its own model and its own memories
@@ -147,7 +144,8 @@ def think(sim: Simulation) -> Tensor:
     choice = torch.zeros_like(sim.action) # (worlds, agents)
     for model, kind in ((sim.harvester_model, sim.is_harvester), (sim.attacker_model, sim.is_attacker)):
         archive = select(sim.observation, kind) # what the agents of that kind observe
-        choice[:, kind], token1, token2 = model.think(archive, *get_bags(sim, kind)) # memories from before this step
+        bags = get_bags(sim, kind) # memories from before this step
+        choice[:, kind], token1, token2, sim.advantage[:, kind] = model.think(archive, *bags)
         remember(sim, token1, token2, kind)
     return choice
 
@@ -165,12 +163,12 @@ def step(sim: Simulation):
     pull(sim)
     drift(sim)
     integrate(sim)
-    dead = respawn(sim) # (worlds, agents)
+    cause = respawn(sim) # (worlds, agents, 2)
     sim.force.zero_()
     sim.kick.zero_()
     sim.shift.zero_()
-    sim.time += time_step
     sim.step_count += 1
-    sim.observation = observe(sim)
+    if sim.step_count % choice_stride == 0: # the bots think on the next step, and only then is an observation used
+        sim.observation = observe(sim)
     reward = reward_scale * (sim.score - score) / time_step
-    record(sim, observation, reward, opportunity, dead)
+    record(sim, observation, reward, opportunity, cause)

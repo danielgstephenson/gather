@@ -11,6 +11,18 @@ from reset import reset
 def log(*args):
     print(*args, file=sys.stderr)
 
+# game.log holds the history of the most recent game, one JSON object on each line. It is replaced at startup.
+#   init: the world, the orbs and the settings, once
+#   state: on every step at which the bots think, the world as they saw it and what they made of it
+#   event: a death, a star collected, a kill, a player taking over an agent or leaving it, on the step it happens
+game_log = open(os.path.join(os.path.dirname(__file__), 'game.log'), 'w', buffering=1) # flushed at every line
+
+def record(entry: dict):
+    game_log.write(json.dumps(entry, separators=(',', ':')) + "\n")
+
+def rounded(values: torch.Tensor, digits: int = 1) -> list: # a tensor as nested lists of rounded numbers
+    return [rounded(row, digits) for row in values] if values.dim() > 1 else [round(x, digits) for x in values.tolist()]
+
 def send(message: dict):
     sys.stdout.write(json.dumps(message) + "\n")
     sys.stdout.flush()
@@ -63,10 +75,12 @@ sim.harvester_model.eval()
 sim.attacker_model.eval()
 sim.action_noise = 0.2
 sim.hold_time = 0.5
-checkpoint = load_checkpoint(sim.device)
-if checkpoint is not None:
-    sim.harvester_model.load_state_dict(checkpoint['harvester']['model'])
-    sim.attacker_model.load_state_dict(checkpoint['attacker']['model'])
+model_epoch: dict[str, int | None] = {} # the epoch each kind's model was trained to, or None if it is untrained
+for kind, model in (('harvester', sim.harvester_model), ('attacker', sim.attacker_model)):
+    checkpoint = load_checkpoint(kind, sim.device)
+    if checkpoint is not None:
+        model.load_state_dict(checkpoint['model'])
+    model_epoch[kind] = None if checkpoint is None else checkpoint['epoch']
 
 def main():
     torch.set_num_threads(1)
@@ -77,6 +91,15 @@ def main():
     threading.Thread(target=read_stdin, daemon=True).start()
     world_radius = round(sim.world_radius[0].item(), 2)
     send({ "type": "init", "world_radius": world_radius, "orbs": describe(sim) })
+    record({
+        "type": "init", "world_radius": world_radius, "orbs": describe(sim), # an orb's index is its place in this list
+        "agents": sim.agent_ids.tolist(), "blades": sim.blade_ids.tolist(), # the orb of each agent and of its blade
+        "stars": sim.star_ids.tolist(), "star_positions": rounded(sim.position[0, sim.star_ids]),
+        "epoch": model_epoch, # of each kind's model, or null if it is untrained
+        "time_step": time_step, "choice_stride": choice_stride, "view_radius": view_radius,
+        "action_noise": sim.action_noise, "hold_time": sim.hold_time,
+        "actions": rounded(action_tensor, 3), # the thrust of each action, the first being a stop
+    })
     next_tick = time.perf_counter()
     star_set = set(sim.star_ids.tolist())
     mover_ids = torch.tensor([i for i in range(len(sim.orbs)) if i not in star_set], dtype=torch.long)
@@ -97,8 +120,42 @@ def main():
                         player_actions[slot] = action
                     joined = piloted & ~was_piloted # (agents,), the agents a player has just taken over
                     sim.score[0, joined] = 0
+                    for name, changed in (('join', joined), ('leave', was_piloted & ~piloted)):
+                        for agent in changed.nonzero().flatten().tolist():
+                            record({"type": "event", "step": sim.step_count, "event": name, "agent": agent})
         sim.pilot[0,:] = torch.where(piloted, player_actions, -1)
+        step_count = sim.step_count # the step about to be taken
+        thinking = step_count % choice_stride == 0 # the bots think on this step
+        before_position = sim.position[0, sim.agent_ids].clone() # (agents, 2), where a death at this step happens
+        before_charge = sim.charge[0].clone() # (stars,)
+        state: dict = {}
+        if thinking: # the world as the bots are about to see it
+            state = {
+                "type": "state", "step": step_count,
+                "positions": rounded(sim.position[0, mover_ids]), # of every orb but the stars, in the order of init
+                "velocities": rounded(sim.velocity[0, sim.agent_ids]), # of the agents
+                "blade_velocities": rounded(sim.velocity[0, sim.blade_ids]),
+                "charges": rounded(sim.charge[0], 3), "scores": rounded(sim.score[0], 2),
+                "piloted": piloted.nonzero().flatten().tolist(), # the agents a player is steering
+                "grace": (sim.grace[0] > 0).nonzero().flatten().tolist(), # the agents in their grace period
+            }
         step(sim)
+        if thinking: # what the bots made of it: their advantages, looked up from the step, and the actions in force
+            state["advantages"] = rounded(sim.advantage[0], 6) # (agents, actions), of each bot, piloted or not
+            in_force = torch.where(sim.pilot[0] >= 0, sim.pilot[0], sim.action[0]) # (agents,), a player's or the bot's
+            state["actions"] = in_force.tolist()
+            record(state)
+        last = (sim.cursor - 1) % sim.block_size # where the step just taken was recorded
+        cause, gained = sim.deaths[0, :, last], sim.rewards[0, :, last] > 0 # (agents, 2) and (agents,)
+        for agent in cause.any(dim=-1).nonzero().flatten().tolist():
+            by = [name for name, hit in zip(('harvester', 'attacker'), cause[agent].tolist()) if hit]
+            record({"type": "event", "step": step_count, "event": "death", "agent": agent, "by": by,
+                    "position": rounded(before_position[agent])})
+        for agent in gained.nonzero().flatten().tolist(): # a star for a harvester and a kill for an attacker
+            name = "star" if bool(sim.is_harvester[agent]) else "kill"
+            record({"type": "event", "step": step_count, "event": name, "agent": agent})
+        for star in ((before_charge >= 1) & (sim.charge[0] < 1)).nonzero().flatten().tolist():
+            record({"type": "event", "step": step_count, "event": "drained", "star": star})
         stars = [[round(x, 2), round(y, 2)] for x, y in sim.position[0, sim.star_ids].tolist()]
         if stars != sent_stars:
             send({ "type": "stars", "positions": stars })

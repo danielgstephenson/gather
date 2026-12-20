@@ -70,7 +70,7 @@ class Recall(nn.Module): # attention over a bag of memories
         distance = offset.norm(dim=-1, keepdim=True) # (batch, width, 1), a scalar
         offset = torch.complex(offset[..., 0], offset[..., 1]) / view_radius # (batch, width), complex
         direction = offset / offset.abs().clamp(min=1e-6) # (batch, width), a unit complex number, or zero
-        slots = (time[:, None, :] - memories.time) / (self.stride * time_step) # (batch, width, 1), memories ago
+        slots = (time[:, None, :] - memories.time).to(physics_dtype) / self.stride # (batch, width, 1), memories ago
         return Gap(offset, direction, get_bumps(distance), slots)
     # get_keys gives what each memory is matched by.
     # Inputs: each memory's summary, (batch, width, scalar_count) and (batch, width, vector_count), and its gap

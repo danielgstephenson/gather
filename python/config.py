@@ -21,7 +21,6 @@ harvester_count: int = _params['harvester_count']
 attacker_count: int = _params['attacker_count']
 agent_count = harvester_count + attacker_count
 star_count: int = _params['star_count']
-hazard_count: int = _params['hazard_count']
 rock_count: int = _params['rock_count']
 star_radius: float = _params['star_radius']
 view_radius: float = _params['view_radius']
@@ -31,8 +30,7 @@ harvester_blade_radius = 10
 attacker_radius = 30
 attacker_blade_radius = 20
 min_rock_radius = 30
-max_rock_radius = 250
-hazard_radius = 7
+max_rock_radius = 150
 
 world_radius_min = 2000
 world_radius_max = 2100
@@ -41,17 +39,17 @@ star_separation_max = 350
 
 agent_drag = 1.0
 blade_drag = 0.01
-rock_drag = 1.0
-hazard_drag = 1.5
+rock_drag = 0.5
 spring_power = 3
 move_power = 70
 max_speed = 200
-rock_speed_target = 20
-hazard_speed_target = 50
+rock_speed_target = 30
 charge_time = 120
 star_value = 100
 kill_value = 100
 score_decay = 0.002
+grace_time = 1.0 # seconds after a respawn or a reset in which an agent can neither kill nor be killed
+grace_steps = round(grace_time / time_step)
 
 score_scale = 0.05 / star_value
 reward_scale = 1 / star_value
@@ -65,22 +63,19 @@ rock_token_size = 6 # radius 1, offset 2, velocity 2, seen 1
 rock_scalar_count = 1
 boundary_token_size = 3 # offset 2, seen 1
 boundary_scalar_count = 0
-hazard_token_size = 5 # offset 2, velocity 2, seen 1
-hazard_scalar_count = 0
 other_agent_token_size = 9 # offset 2, velocity 2, blade offset 2, blade velocity 2, seen 1: a harvester or an attacker
 other_agent_scalar_count = 0
 
 star_view_count = 8
 rock_view_count = 8
-hazard_view_count = 8
-harvester_view_count = 4 # how many other harvesters an agent can attend to
-attacker_view_count = 3 # how many other attackers
+harvester_view_count = 5 # how many other harvesters an agent can attend to
+attacker_view_count = 5 # how many other attackers
 
 hold_time = 0.5 # the mean time an action stays in force (in seconds)
 action_noise = 0.2
 choice_stride = 10 # simulation steps between the steps at which a bot thinks and may get to choose
 
-world_count = 300 # the number of worlds per simulation
+world_count = 150 # the number of worlds per simulation
 batch_size = 1000 # the number of samples per batch
 
 block_size = 500 # the number of simulation steps per block

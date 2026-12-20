@@ -38,13 +38,8 @@ def drift(sim: Simulation):
     rock_velocity = sim.velocity[:, sim.rock_ids, :]
     rock_speed = magnitude(rock_velocity, keepdim=True)
     rock_direction = rock_velocity / rock_speed.clamp(min=1e-12)
-    rock_force = torch.where(rock_speed > rock_speed_target, 0, rock_direction * 2 * move_power)
+    rock_force = torch.where(rock_speed > rock_speed_target, 0, rock_direction * 3 * move_power)
     sim.force[:, sim.rock_ids, :] += rock_force
-    hazard_velocity = sim.velocity[:, sim.hazard_ids, :]
-    hazard_speed = magnitude(hazard_velocity, keepdim=True)
-    hazard_direction = hazard_velocity / hazard_speed.clamp(min=1e-12)
-    hazard_force = torch.where(hazard_speed > hazard_speed_target, 0, hazard_direction * move_power)
-    sim.force[:, sim.hazard_ids, :] += hazard_force
 
 def charge(sim: Simulation):
     reach = sim.collection_radius[:, :, None] + sim.radius[:, None, :] # (worlds, stars, orbs), how close an orb must come
@@ -58,15 +53,21 @@ def charge(sim: Simulation):
     sim.score += star_value * award.sum(dim=1) - score_decay * time_step * sim.score # (worlds, agents)
     sim.charge = torch.where(drained, 0, sim.charge + time_step / charge_time).clamp(max=1)
 
-def respawn(sim: Simulation) -> Tensor: # (worlds, agents), the agents that died at this step
+# respawn sends every agent that was killed at this step to the far wall, and says what killed it.
+# Output: (worlds, agents, 2), true where it was killed by a harvester's blade, by an attacker's blade
+def respawn(sim: Simulation) -> Tensor:
     blade_hit = sim.overlap[:, sim.blade_ids[:, None], sim.agent_ids[None, :]] > 0 # (worlds, blades, agents)
+    safe = sim.grace > 0 # (worlds, agents), in its grace period, when it can neither kill nor be killed
+    blade_hit = blade_hit & ~safe[:, :, None] & ~safe[:, None, :] # neither the blade's owner nor the agent it touches
     kills = (blade_hit & sim.is_harvester).sum(dim=2) # (worlds, blades)
     sim.score += kill_value * kills * sim.is_attacker
     is_owner = sim.agent_ids[:, None] == sim.agent_ids[None, :] # (blades, agents)
     blade_hit = blade_hit & ~is_owner # (worlds, blades, agents)
-    hazard_hit = sim.overlap[:, sim.hazard_ids[:, None], sim.agent_ids[None, :]] > 0 # (worlds, hazards, agents)
-    hazard_hit = hazard_hit & sim.is_harvester # an attacker is immune to hazards
-    dead = blade_hit.any(dim=1) | hazard_hit.any(dim=1) # (worlds, agents)
+    by_harvester = (blade_hit & sim.is_harvester[None, :, None]).any(dim=1) # by the blade of a harvester
+    by_attacker = (blade_hit & sim.is_attacker[None, :, None]).any(dim=1) # by the blade of an attacker
+    cause = torch.stack([by_harvester, by_attacker], dim=-1) # (worlds, agents, 2), harvester first as everywhere
+    dead = cause.any(dim=-1) # (worlds, agents)
+    sim.grace = torch.where(dead, grace_steps, (sim.grace - 1).clamp(min=0)) # a new grace period for the dead
     sim.score = torch.where(dead, 0, sim.score)    
     position = sim.position[:, sim.agent_ids] # (worlds, agents, 2)
     direction = position / magnitude(position, keepdim=True).clamp(min=1e-12) # (worlds, agents, 2), outward
@@ -79,7 +80,7 @@ def respawn(sim: Simulation) -> Tensor: # (worlds, agents), the agents that died
     sim.velocity[:, sim.agent_ids] = torch.where(agent_mask, 0, sim.velocity[:, sim.agent_ids])
     sim.position[:, sim.blade_ids] = torch.where(blade_mask, spawn[:, owner], sim.position[:, sim.blade_ids])
     sim.velocity[:, sim.blade_ids] = torch.where(blade_mask, 0, sim.velocity[:, sim.blade_ids])
-    return dead
+    return cause
 
 def integrate(sim: Simulation):
     dt = time_step

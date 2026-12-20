@@ -74,7 +74,7 @@ export class Input {
   mouseButtons = new Map<number, boolean>()
   followMouse = false
   maxZoom = 20
-  minZoom = -10 // -30
+  minZoom = -30 // -8
   zoom = 0
   onZoom = () => {}
 

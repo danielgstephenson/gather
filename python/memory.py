@@ -23,7 +23,7 @@ class Ring: # the newest memories of every agent, one written every stride steps
         vectors = torch.zeros(*shape, vector_count, dtype=torch.cfloat)
         self.summaries = Bundle(torch.zeros(*shape, scalar_count), vectors) # (worlds, agents, memory_size, ...)
         self.position = torch.zeros(*shape, 2)
-        self.time = torch.zeros(*shape, 1)
+        self.time = torch.zeros(*shape, 1, dtype=torch.long)
         self.hidden = torch.ones(shape, dtype=torch.bool) # nothing is remembered yet
     def is_due(self, step_count: int) -> bool: # whether a memory is written at this step
         return step_count % self.stride == 0
