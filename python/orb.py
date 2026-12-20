@@ -64,6 +64,14 @@ class Rock(Orb):
         self.drag = rock_drag
         self.mass = 0.005 * self.radius ** 2
 
+class Hazard(Orb):
+    def __init__(self, sim: Simulation):
+        super().__init__(sim, hazard_radius)
+        self.role = 'hazard'
+        self.sim.hazards.append(self)
+        self.drag = hazard_drag
+        self.mass = 1
+
 class Star(Orb):
     def __init__(self, sim: Simulation):
         spread = (star_separation_max - star_separation_min) * torch.rand(sim.world_count, dtype=physics_dtype)

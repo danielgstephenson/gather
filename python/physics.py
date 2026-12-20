@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING
 import torch
 from torch import Tensor
 from config import *
-from vectors import get_random_vectors, magnitude
+from vectors import magnitude
 if TYPE_CHECKING:
     from simulation import Simulation
 
@@ -35,11 +35,16 @@ def pull(sim: Simulation):
     sim.force[:, sim.blade_ids, :] += spring_power * vector
 
 def drift(sim: Simulation):
-    velocity = sim.velocity[:, sim.rock_ids, :]
-    speed = magnitude(velocity, keepdim=True)
-    direction = velocity / speed.clamp(min=1e-12)
-    drift_force = torch.where(speed > rock_speed, 0, direction * 2 * move_power) # a push whenever a rock is slower
-    sim.force[:, sim.rock_ids, :] += drift_force
+    rock_velocity = sim.velocity[:, sim.rock_ids, :]
+    rock_speed = magnitude(rock_velocity, keepdim=True)
+    rock_direction = rock_velocity / rock_speed.clamp(min=1e-12)
+    rock_force = torch.where(rock_speed > rock_speed_target, 0, rock_direction * 2 * move_power)
+    sim.force[:, sim.rock_ids, :] += rock_force
+    hazard_velocity = sim.velocity[:, sim.hazard_ids, :]
+    hazard_speed = magnitude(hazard_velocity, keepdim=True)
+    hazard_direction = hazard_velocity / hazard_speed.clamp(min=1e-12)
+    hazard_force = torch.where(hazard_speed > hazard_speed_target, 0, hazard_direction * move_power)
+    sim.force[:, sim.hazard_ids, :] += hazard_force
 
 def charge(sim: Simulation):
     reach = sim.collection_radius[:, :, None] + sim.radius[:, None, :] # (worlds, stars, orbs), how close an orb must come
@@ -54,14 +59,19 @@ def charge(sim: Simulation):
     sim.charge = torch.where(drained, 0, sim.charge + time_step / charge_time).clamp(max=1)
 
 def respawn(sim: Simulation) -> Tensor: # (worlds, agents), the agents that died at this step
-    hit = sim.overlap[:, sim.blade_ids[:, None], sim.agent_ids[None, :]] > 0 # (worlds, blades, agents)
-    kills = (hit & sim.is_harvester).sum(dim=2) # (worlds, blades)
+    blade_hit = sim.overlap[:, sim.blade_ids[:, None], sim.agent_ids[None, :]] > 0 # (worlds, blades, agents)
+    kills = (blade_hit & sim.is_harvester).sum(dim=2) # (worlds, blades)
     sim.score += kill_value * kills * sim.is_attacker
     is_owner = sim.agent_ids[:, None] == sim.agent_ids[None, :] # (blades, agents)
-    hit = hit & ~is_owner # (worlds, blades, agents)
-    dead = hit.any(dim=1) # (worlds, agents)
-    sim.score = torch.where(dead, 0, sim.score)
-    spawn = get_random_vectors(sim.world_count, agent_count, scale = (sim.world_radius - star_radius)[:, None, None]) # (worlds, agents, 2)
+    blade_hit = blade_hit & ~is_owner # (worlds, blades, agents)
+    hazard_hit = sim.overlap[:, sim.hazard_ids[:, None], sim.agent_ids[None, :]] > 0 # (worlds, hazards, agents)
+    hazard_hit = hazard_hit & sim.is_harvester # an attacker is immune to hazards
+    dead = blade_hit.any(dim=1) | hazard_hit.any(dim=1) # (worlds, agents)
+    sim.score = torch.where(dead, 0, sim.score)    
+    position = sim.position[:, sim.agent_ids] # (worlds, agents, 2)
+    direction = position / magnitude(position, keepdim=True).clamp(min=1e-12) # (worlds, agents, 2), outward
+    reach = sim.world_radius[:, None] - sim.radius[:, sim.agent_ids] # (worlds, agents), touching the boundary
+    spawn = -reach[:, :, None] * direction # (worlds, agents, 2), against the wall on the far side of the centre
     owner = is_owner.long().argmax(dim=1) # (blades,), which agent each blade belongs to
     agent_mask = dead.unsqueeze(-1) # (worlds, agents, 1)
     blade_mask = dead[:, owner].unsqueeze(-1) # (worlds, blades, 1)

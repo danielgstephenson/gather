@@ -3,7 +3,7 @@ import torch
 from torch import Tensor
 from config import *
 from bot import Bot
-from orb import Attacker, Entity, Harvester, Orb, Rock, Star, Agent, Blade
+from orb import Attacker, Entity, Harvester, Hazard, Orb, Rock, Star, Agent, Blade
 from observe import Archive, observe
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn
 from memory import Ring, remember, get_bags
@@ -27,6 +27,7 @@ class Simulation:
         self.blades: list[Blade] = []
         self.rocks: list[Rock] = []
         self.stars: list[Star] = []
+        self.hazards: list[Hazard] = []
         self.action_noise = action_noise # share of the bot's choices that are made at random
         self.hold_time = hold_time # the mean time an action stays in force (in seconds)
         self.build()
@@ -40,6 +41,7 @@ class Simulation:
         self.setup_model()
     def create_orbs(self):
         for _ in range(rock_count): Rock(self)
+        for _ in range(hazard_count): Hazard(self)
         for _ in range(star_count): Star(self)
         for _ in range(harvester_count): Harvester(self)
         for _ in range(attacker_count): Attacker(self)
@@ -49,6 +51,7 @@ class Simulation:
         self.attacker_ids = torch.tensor([a.orb_index for a in self.attackers],dtype=torch.long) 
         self.star_ids = torch.tensor([b.orb_index for b in self.stars],dtype=torch.long)
         self.blade_ids = torch.tensor([b.orb_index for b in self.blades],dtype=torch.long)
+        self.hazard_ids = torch.tensor([h.orb_index for h in self.hazards],dtype=torch.long)
     def label_orbs(self):
         self.is_self = torch.eye(agent_count, dtype=torch.bool) # (agents, agents), an agent does not see itself as another agent
         self.is_own_blade = self.agent_ids[None, :] == self.agent_ids[:, None] # (agents, blades), each agent's own blade
@@ -66,6 +69,7 @@ class Simulation:
         set_collision(collides, self.agent_ids, self.blade_ids, False)
         set_collision(collides, self.star_ids, torch.arange(n), False)
         set_collision(collides, self.star_ids, self.star_ids, True)
+        set_collision(collides, self.hazard_ids, self.harvester_ids, False)
         collides.fill_diagonal_(False)
         self.pair_scale = torch.where(collides, 1 / mass_factor, 0)
     def place_orbs(self):

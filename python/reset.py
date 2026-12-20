@@ -22,7 +22,7 @@ def reset(sim: Simulation, chosen: Tensor):
     position[:, sim.blade_ids] = blade_position * (limit / magnitude(blade_position, keepdim=True).clamp(min=limit)) # keep blades inside the boundary
     velocity = get_random_vectors(sim.world_count, len(sim.orbs), scale=move_power/agent_drag)
     velocity[:, sim.star_ids] = 0
-    velocity[:, sim.rock_ids] = get_random_vectors(sim.world_count, len(sim.rocks), scale=rock_speed)
+    velocity[:, sim.rock_ids] = get_random_vectors(sim.world_count, len(sim.rocks), scale=rock_speed_target)
     sim.position = torch.where(orb, position, sim.position)
     sim.velocity = torch.where(orb, velocity, sim.velocity)
     charge = (1.0 * torch.rand_like(sim.charge)).clamp(max=1.0) # (worlds, stars)

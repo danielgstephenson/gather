@@ -1,6 +1,6 @@
 import { Application, Container, Graphics } from 'pixi.js'
 import { Orb } from './orb/orb.js'
-import { agentCount, rockCount, selfBladeColor, selfColor, starCount } from '../shared/params.js'
+import { agentCount, hazardCount, rockCount, selfBladeColor, selfColor, starCount } from '../shared/params.js'
 import { Spring } from './spring.js'
 import { range } from '../shared/math.js'
 import { type InitMessage, type Position, type StateMessage } from '../shared/messages.js'
@@ -8,6 +8,7 @@ import { Star } from './orb/star.js'
 import { Rock } from './orb/rock.js'
 import { Agent } from './orb/agent.js'
 import { Blade } from './orb/blade.js'
+import { Hazard } from './orb/hazard.js'
 export type Camera = {
   position: Position
   zoom: number
@@ -23,6 +24,7 @@ export class Theater extends Container {
   bladeContainer = new Container()
   boundary: Graphics
   rocks: Rock[] = []
+  hazards: Hazard[] = []
   stars: Star[] = []
   agents: Agent[] = []
   blades: Blade[] = []
@@ -50,6 +52,7 @@ export class Theater extends Container {
     this.addChild(this.bladeContainer)
     range(rockCount).forEach(_ => new Rock(this))
     range(starCount).forEach(_ => new Star(this))
+    range(hazardCount).forEach(_ => new Hazard(this))
     range(agentCount).forEach(_ => {
       void new Agent(this)
       void new Blade(this)
@@ -62,6 +65,7 @@ export class Theater extends Container {
   build(message: InitMessage): void {
     const unused = {
       rock: [...this.rocks],
+      hazard: [...this.hazards],
       star: [...this.stars],
       agent: [...this.agents],
       blade: [...this.blades],
@@ -70,7 +74,7 @@ export class Theater extends Container {
     this.links = []
     this.boundary.clear().circle(0, 0, message.world_radius).fill('black')
     message.orbs.forEach((orbInfo, i) => {
-      // console.log('orbInfo', orbInfo)
+      console.log('orbInfo', orbInfo)
       const orb = unused[orbInfo.role].shift()
       if (orb == null) throw new Error(`init has more ${orbInfo.role} orbs than the theater built`)
       orb.id = i

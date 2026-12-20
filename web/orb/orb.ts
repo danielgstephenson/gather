@@ -18,7 +18,9 @@ export class Orb {
     this.container.addChild(this.sprite)
   }
 
-  setup(_info: OrbInfo): void {}
+  setup(info: OrbInfo) {
+    this.setRadius(info.radius)
+  }
 
   setRadius(radius: number): void {
     this.sprite.scale.set(radius / textureRadius)

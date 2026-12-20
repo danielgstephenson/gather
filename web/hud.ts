@@ -41,7 +41,7 @@ export class Hud {
         })
       }
     }
-    const top = Math.max(100, ...this.harvesters.map(agent => agent.score)) // the score at the top of the track
+    const top = Math.max(300, ...this.harvesters.map(agent => agent.score)) // the score at the top of the track
     this.lines.forEach(lines => {
       lines.forEach((line, i) => {
         const agent = this.harvesters[i]

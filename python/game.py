@@ -87,10 +87,13 @@ def main():
             if kind == "actions":
                 parsed = parse_actions(message.get("actions"), slot_of)
                 if parsed is not None:
+                    was_piloted = piloted.clone()
                     piloted.zero_()
                     for slot, action in parsed.items():
                         piloted[slot] = True
                         player_actions[slot] = action
+                    joined = piloted & ~was_piloted # (agents,), the agents a player has just taken over
+                    sim.score[0, joined] = 0
         sim.pilot[0,:] = torch.where(piloted, player_actions, -1)
         step(sim)
         stars = [[round(x, 2), round(y, 2)] for x, y in sim.position[0, sim.star_ids].tolist()]

@@ -1,5 +1,5 @@
 export interface OrbInfo {
-  role: 'rock' | 'star' | 'agent' | 'blade'
+  role: 'rock' | 'star' | 'agent' | 'blade' | 'hazard'
   radius: number
   owner?: number
   goal?: string
