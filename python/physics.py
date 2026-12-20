@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING
 import torch
 from torch import Tensor
 from config import *
-from vectors import magnitude
+from vectors import get_random_vectors, magnitude
 if TYPE_CHECKING:
     from simulation import Simulation
 
@@ -53,7 +53,7 @@ def charge(sim: Simulation):
     sim.score += star_value * award.sum(dim=1) - score_decay * time_step * sim.score # (worlds, agents)
     sim.charge = torch.where(drained, 0, sim.charge + time_step / charge_time).clamp(max=1)
 
-# respawn sends every agent that was killed at this step to the far wall, and says what killed it.
+# respawn sends every agent that was killed at this step to a random place, and says what killed it.
 # Output: (worlds, agents, 2), true where it was killed by a harvester's blade, by an attacker's blade
 def respawn(sim: Simulation) -> Tensor:
     blade_hit = sim.overlap[:, sim.blade_ids[:, None], sim.agent_ids[None, :]] > 0 # (worlds, blades, agents)
@@ -69,10 +69,8 @@ def respawn(sim: Simulation) -> Tensor:
     dead = cause.any(dim=-1) # (worlds, agents)
     sim.grace = torch.where(dead, grace_steps, (sim.grace - 1).clamp(min=0)) # a new grace period for the dead
     sim.score = torch.where(dead, 0, sim.score)    
-    position = sim.position[:, sim.agent_ids] # (worlds, agents, 2)
-    direction = position / magnitude(position, keepdim=True).clamp(min=1e-12) # (worlds, agents, 2), outward
     reach = sim.world_radius[:, None] - sim.radius[:, sim.agent_ids] # (worlds, agents), touching the boundary
-    spawn = -reach[:, :, None] * direction # (worlds, agents, 2), against the wall on the far side of the centre
+    spawn = get_random_vectors(sim.world_count, agent_count, scale=reach[:, :, None]) # (worlds, agents, 2), anywhere
     owner = is_owner.long().argmax(dim=1) # (blades,), which agent each blade belongs to
     agent_mask = dead.unsqueeze(-1) # (worlds, agents, 1)
     blade_mask = dead[:, owner].unsqueeze(-1) # (worlds, blades, 1)
