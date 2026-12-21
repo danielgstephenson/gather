@@ -109,12 +109,14 @@ class Bot(nn.Module):
         return summary2, summary3
     def judge(self, summary: Bundle) -> Tensor: # one value for each summed summary
         return self.value_head(summary).squeeze(-1) # (batch,)
-    # advantage gives how much better each action is than what the bot usually does. It is read off one vector,
-    # the preference: a thrust's advantage is how far the thrust agrees with it, and stopping has none.
+    # advantage gives how much worse each action is than the thrust the bot would most like. It is read off one
+    # vector, the preference: a thrust loses by how far it disagrees with it, and stopping is as bad as a thrust
+    # at right angles.
     def advantage(self, summary: Bundle) -> Tensor:
         preference = self.preference_head(summary) # (batch,), complex
         agreement = (preference[:, None] * thrusts.conj()).real # (batch, actions - 1), a dot product with each thrust
-        return torch.cat([torch.zeros_like(agreement[:, :1]), agreement], dim=-1) # (batch, actions), stop first
+        both = torch.cat([torch.zeros_like(agreement[:, :1]), agreement], dim=-1) # (batch, actions), stop first
+        return both - preference.abs()[:, None] # nothing beats a thrust straight along the preference
     def summarize(self, archive: Archive, memories1: Bag, memories2: Bag) -> Bundle: # the sum of the three levels
         summary1 = self.encode1(archive)
         summary2, summary3 = self.recall(archive, summary1, memories1, memories2)
