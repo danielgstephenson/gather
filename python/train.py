@@ -17,8 +17,8 @@ log_file = open(log_path, 'a', buffering=1) # append, so the record survives res
 def log(message: str):
     log_file.write(message + '\n')
 
-train_harvesters = False # whether this run trains the harvesters. When it is off they only play, from their checkpoint
-train_attackers = True # the same for the attackers
+train_harvesters = True # whether this run trains the harvesters. When it is off they only play, from their checkpoint
+train_attackers = False # the same for the attackers
 
 learning_rate = 1e-3 # while the horizon climbs
 learning_rate_min = 1e-5 # where the rate settles
@@ -144,7 +144,7 @@ print('Training...')
 world_age = torch.randint(0, block_count, (sim.world_count,)) # blocks since each world was reset (staggered)
 block = 0 # blocks played in the current epoch
 r2_total = [0.0 for _ in learners] # of each kind that is being trained
-star_total = 0.0 # stars collected, per harvester per minute
+full_total = 0.0 # the share of stars that are full, seen at the end of each block
 kill_total = 0.0 # harvesters killed, per attacker per minute
 harvester_death_total = 0.0 # deaths per harvester per minute, from any cause
 attacker_death_total = 0.0 # deaths per attacker per minute, at the blade of any other agent
@@ -160,8 +160,8 @@ try:
                 if learner.training:
                     r2_total[index] += train(learner)
             train_seconds += time.perf_counter() - train_start 
-            gained = sim.rewards > 0 # (worlds, agents, block_size), a star for a harvester and a kill for an attacker
-            star_total += get_rate(gained, sim.is_harvester)
+            gained = sim.rewards > 0 # (worlds, agents, block_size), a kill for an attacker
+            full_total += (sim.charge >= 1).float().mean().item() # over worlds and stars, before any world is reset
             kill_total += get_rate(gained, sim.is_attacker)
             dead = sim.deaths.any(dim=-1) # (worlds, agents, block_size), from any cause
             harvester_death_total += get_rate(dead, sim.is_harvester)
@@ -186,14 +186,14 @@ try:
                 rate_text = pair([f'{learner.learning_rate:.1e}' for learner in learners])
                 causes_text = ' '.join(f'{total / block:.2f}' for total in cause_total) # harvester, attacker
                 message = f"epoch: {epoch_text} | horizon: {horizon_text}, "
-                message += f"stars: {star_total / block:.2f}, kills: {kill_total / block:.2f}, "
+                message += f"full: {full_total / block:.2f}, kills: {kill_total / block:.2f}, "
                 message += f"deaths: {harvester_death_total / block:.2f} {attacker_death_total / block:.2f}, "
                 message += f"causes: {causes_text}, r2: {r2_text}, lr: {rate_text}, "
                 message += f"play: {play_seconds:.1f}s, train: {train_seconds:.1f}s"
                 log(message)
                 block = 0
                 r2_total = [0.0 for _ in learners]
-                star_total = 0.0
+                full_total = 0.0
                 kill_total = 0.0
                 harvester_death_total = 0.0
                 cause_total = [0.0, 0.0]

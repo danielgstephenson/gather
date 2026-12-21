@@ -5,7 +5,7 @@ from torch import nn, Tensor
 from observe import Archive
 from memory import Bag
 from recall import Recall
-from equivariance import Bundle, EquivariantBlock, EquivariantPool, Mix
+from equivariance import Bundle, EquivariantBlock, EquivariantPool, Gate, Mix
 from equivariance import add, concat, get_invariants, pack, split
 from config import *
 
@@ -19,34 +19,31 @@ def read(tokens: Tensor, scalar_count: int, flagged: bool = True) -> tuple[Bundl
 thrusts = torch.complex(action_tensor[1:, 0], action_tensor[1:, 1]) # (actions - 1,), each a unit complex number
 assert not action_tensor[0].any() # the first action is to stop, and every other is a thrust
 
-def get_head(size_in: int, size_out: int, hidden_size: int, quiet: bool = False) -> nn.Sequential: # an ordinary network
-    last = nn.Linear(hidden_size, size_out)
-    if quiet: # the head gives zero until training says otherwise
-        nn.init.zeros_(last.weight)
-        nn.init.zeros_(last.bias)
+def get_head(size_in: int, size_out: int, hidden_size: int) -> nn.Sequential: # an ordinary network
     first, middle = nn.Linear(size_in, hidden_size), nn.Linear(hidden_size, hidden_size)
-    return nn.Sequential(first, nn.SiLU(), middle, nn.SiLU(), last)
+    return nn.Sequential(first, nn.SiLU(), middle, nn.SiLU(), nn.Linear(hidden_size, size_out))
 
 class InvariantHead(nn.Module): # numbers that a global turn leaves alone, from a bundle
-    def __init__(self, scalar_count: int, vector_count: int, narrow_count: int, size_out: int, quiet: bool = False):
+    def __init__(self, scalar_count: int, vector_count: int, narrow_count: int, size_out: int):
         super().__init__()
         self.narrow = Mix(vector_count, narrow_count) # the vectors that are compared in pairs
-        self.net = get_head(scalar_count + narrow_count ** 2, size_out, scalar_count + 2 * vector_count, quiet)
+        self.net = get_head(scalar_count + narrow_count ** 2, size_out, scalar_count + 2 * vector_count)
     def forward(self, bundle: Bundle) -> Tensor: # (batch, size_out)
         invariants = get_invariants(self.narrow(bundle.vectors)) # (batch, narrow_count ** 2)
         return self.net(torch.cat([bundle.scalars, invariants], dim=-1))
     def __call__(self, bundle: Bundle) -> Tensor: # gives a call the types of forward
         return super().__call__(bundle)
 
-class ThrustHead(nn.Module): # one number for each thrust, which follows a global turn from one thrust to the next
-    def __init__(self, scalar_count: int, vector_count: int):
+class PreferenceHead(nn.Module): # one vector from a bundle: the way the bot would most like to thrust
+    def __init__(self, scalar_count: int, vector_count: int, narrow_count: int):
         super().__init__()
-        size = scalar_count + 2 * vector_count # the scalars, then each vector's parts along the thrust and to its left
-        self.net = get_head(size, 1, size, quiet=True) # one network, shared by every thrust
-    def forward(self, bundle: Bundle) -> Tensor: # (batch, actions - 1)
-        along = bundle.vectors[:, None, :] * thrusts.conj()[:, None] # (batch, actions - 1, vector_count), complex
-        scalars = bundle.scalars[:, None, :].expand(-1, along.shape[1], -1) # (batch, actions - 1, scalar_count)
-        return self.net(torch.cat([scalars, along.real, along.imag], dim=-1)).squeeze(-1)
+        self.still = InvariantHead(scalar_count, vector_count, narrow_count, scalar_count) # the gates are made from it
+        self.gate = Gate(scalar_count, vector_count) # how far to scale and swing each vector, given the situation
+        self.mix = Mix(vector_count, 1) # blends the gated vectors into one
+        nn.init.zeros_(self.mix.weight) # no preference until training says otherwise
+    def forward(self, bundle: Bundle) -> Tensor: # (batch,), complex
+        gates = self.gate(nn.functional.silu(self.still(bundle))) # (batch, vector_count), complex
+        return self.mix(gates * bundle.vectors).squeeze(-1)
     def __call__(self, bundle: Bundle) -> Tensor: # gives a call the types of forward
         return super().__call__(bundle)
 
@@ -73,8 +70,7 @@ class Bot(nn.Module):
         self.recall2 = Recall(scalar_count, vector_count, heads, ring_stride1) # recent memories, starting at zero
         self.recall3 = Recall(scalar_count, vector_count, heads, ring_stride2) # memories spaced further apart
         self.value_head = InvariantHead(*counts, 1) # takes the sum of the summaries
-        self.stop_head = InvariantHead(*counts, 1, quiet=True) # the advantage of stopping, from the same sum
-        self.thrust_head = ThrustHead(scalar_count, vector_count) # the advantage of each thrust
+        self.preference_head = PreferenceHead(*counts) # the thrust the bot would most like, from the same sum
     # embed adds the observer to each token and pulls out whether it is hidden
     def embed(self, block: nn.Module, tokens: Tensor, scalar_count: int, observer: Bundle) -> tuple[Bundle, Tensor]:
         bundle, hidden = read(tokens, scalar_count) # (batch, token_count, ...), (batch, token_count)
@@ -113,8 +109,12 @@ class Bot(nn.Module):
         return summary2, summary3
     def judge(self, summary: Bundle) -> Tensor: # one value for each summed summary
         return self.value_head(summary).squeeze(-1) # (batch,)
-    def advantage(self, summary: Bundle) -> Tensor: # how much better each action is than what the bot usually does
-        return torch.cat([self.stop_head(summary), self.thrust_head(summary)], dim=-1) # (batch, actions), stop first
+    # advantage gives how much better each action is than what the bot usually does. It is read off one vector,
+    # the preference: a thrust's advantage is how far the thrust agrees with it, and stopping has none.
+    def advantage(self, summary: Bundle) -> Tensor:
+        preference = self.preference_head(summary) # (batch,), complex
+        agreement = (preference[:, None] * thrusts.conj()).real # (batch, actions - 1), a dot product with each thrust
+        return torch.cat([torch.zeros_like(agreement[:, :1]), agreement], dim=-1) # (batch, actions), stop first
     def summarize(self, archive: Archive, memories1: Bag, memories2: Bag) -> Bundle: # the sum of the three levels
         summary1 = self.encode1(archive)
         summary2, summary3 = self.recall(archive, summary1, memories1, memories2)
@@ -134,6 +134,6 @@ class Bot(nn.Module):
             summary2, summary3 = self.recall(archive, token1, memories1, memories2)
             token2 = add(token1, summary2) # the present with what level 2 recalled
             advantage = self.advantage(add(token2, summary3)) # (worlds * agents, actions)
-            best = advantage == advantage.max(dim=-1, keepdim=True).values # more than one action only in a tie
+            best = advantage == advantage.max(dim=-1, keepdim=True).values # every action, with no preference
             choice = torch.where(best, torch.rand_like(advantage), -1.0).argmax(dim=-1) # a tie is settled at random
         return choice.reshape(lead), token1, token2, advantage.reshape(*lead, -1) # the tokens are remembered
