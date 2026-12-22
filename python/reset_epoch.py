@@ -3,8 +3,8 @@ import shutil
 import torch
 from checkpoint import checkpoint_dir, get_checkpoint_path
 
-kind = 'harvester'
-new_epoch = 1
+kind = 'attacker'
+new_epoch = 350
 
 path = get_checkpoint_path(kind)
 shutil.copy(path, os.path.join(checkpoint_dir, f'{kind}.before_reset.pt'))

@@ -25,8 +25,6 @@ rock_count: int = _params['rock_count']
 star_radius: float = _params['star_radius']
 view_radius: float = _params['view_radius']
 
-attacker_death_cost = 0.1 # the share of its score an attacker loses when it dies. A harvester loses all of it
-
 harvester_radius = 15
 harvester_blade_radius = 10
 attacker_radius = 30
@@ -51,10 +49,12 @@ star_value = 100
 kill_value = 100
 score_decay = 0.002
 
+attacker_death_cost = 0 # the share of its score an attacker loses when it dies. A harvester loses all of it
+penalty_rate = 0.5 # points a second off the reward of an attacker with no harvester in view, and less with one nearer
 grace_time = 1.0 # seconds after a respawn or a reset in which an agent can neither kill nor be killed
 grace_steps = round(grace_time / time_step)
 spawn_clearance = 400 # an agent respawns at least this far from every living agent, where such a place is found
-spawn_tries = 32 # the number of random places considered for each respawn
+spawn_tries = 256 # the number of random places a world considers each time it chooses where its agents would respawn
 
 score_scale = 0.05 / star_value
 reward_scale = 1 / star_value
@@ -87,7 +87,7 @@ block_size = 500 # the number of simulation steps per block
 block_count = 48 # the number of blocks before a world is reset
 epoch_size = 1 # the number of blocks per epoch, after which the log and the checkpoint are written
 burn_in = 10 # the number of epochs before the first update of the target model
-target_interval = 10 # the number of epochs between target model updates, after the burn-in 
+target_interval = 5 # the number of epochs between target model updates, after the burn-in 
 horizon_interval = 10 # the number of epochs between horizon updates, after the burn-in
 
 horizon_start = 1.0 # the expected horizon when training begins (in seconds)
@@ -102,6 +102,7 @@ memory_size = 32 # memories each agent can hold at each level
 assert memory_size >= window_width + block_size // ring_stride1 # training reads a block's bags after it is played
 assert ring_stride1 % choice_stride == 0 # the bot must think on every step at which a memory is written
 assert block_size % choice_stride == 0 # and on the first step of every block
+assert spawn_tries >= agent_count # every agent of a world is kept a different place to respawn
 
 _angles = [2 * pi * k / 8 for k in range(8)] # a leading underscore keeps a name out of a star import
 action_tensor = torch.tensor([[0.0, 0.0]] + [[cos(a), sin(a)] for a in _angles], dtype=physics_dtype) # (actions, 2)

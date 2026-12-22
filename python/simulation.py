@@ -5,7 +5,7 @@ from config import *
 from bot import Bot
 from orb import Attacker, Entity, Harvester, Orb, Rock, Star, Agent, Blade
 from observe import Archive, observe, select
-from physics import set_collision, collide, charge, pull, drift, integrate, respawn
+from physics import set_collision, collide, charge, pull, drift, integrate, respawn, get_spawn, get_penalty
 from memory import Ring, remember, get_bags
 from vectors import get_random_vectors, magnitude
 from choose import choose, push
@@ -85,6 +85,7 @@ class Simulation:
         self.charge = torch.ones(self.world_count, star_count, dtype=physics_dtype) # (worlds, stars)
         self.score = torch.zeros(self.world_count, agent_count, dtype=physics_dtype) # (worlds, agents)
         self.grace = torch.zeros(self.world_count, agent_count, dtype=torch.long) # (worlds, agents), steps of grace left
+        self.spawn = torch.zeros(self.world_count, agent_count, 2, dtype=physics_dtype) # where each agent would respawn
         self.pilot = torch.full((self.world_count, agent_count), -1, dtype=torch.long) # (worlds, agents), -1 means the bot decides
         self.action = torch.zeros(self.world_count, agent_count, dtype=torch.long) # (worlds, agents), the action in force
         shape = (self.world_count, agent_count, action_count)
@@ -135,7 +136,7 @@ def record(sim: Simulation, observation: Archive, reward: Tensor, opportunity: T
     sim.actions[:, :, sim.cursor] = sim.action # (worlds, agents), the action in force during this step
     for buffer, field in zip(sim.archive, observation):
         buffer[:, :, sim.cursor] = field
-    sim.rewards[:, :, sim.cursor] = reward # (worlds, agents), the change in score over the step
+    sim.rewards[:, :, sim.cursor] = reward # (worlds, agents), the change in score over the step, less the penalty
     sim.deaths[:, :, sim.cursor] = cause # (worlds, agents, 2), whether the bot was killed at this step, and by what
     sim.cursor = (sim.cursor + 1) % sim.block_size
 
@@ -154,6 +155,7 @@ def step(sim: Simulation):
     score = sim.score.clone() # (worlds, agents), before the step
     if sim.step_count % choice_stride == 0: # the bot thinks, and may get to choose, only on these steps
         opportunity = choose(sim, think(sim))
+        sim.spawn = get_spawn(sim) # where each agent respawns if it is killed before the bots next think
     else:
         opportunity = torch.zeros_like(sim.action, dtype=torch.bool) # (worlds, agents), no choices on other steps
     push(sim)
@@ -170,5 +172,5 @@ def step(sim: Simulation):
     sim.step_count += 1
     if sim.step_count % choice_stride == 0: # the bots think on the next step, and only then is an observation used
         sim.observation = observe(sim)
-    reward = reward_scale * (sim.score - score) / time_step
+    reward = reward_scale * ((sim.score - score) / time_step - penalty_rate * get_penalty(sim)) # (worlds, agents)
     record(sim, observation, reward, opportunity, cause)

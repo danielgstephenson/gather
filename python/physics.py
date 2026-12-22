@@ -53,31 +53,29 @@ def charge(sim: Simulation):
     sim.score += star_value * award.sum(dim=1) - score_decay * time_step * sim.score # (worlds, agents)
     sim.charge = torch.where(drained, 0, sim.charge + time_step / charge_time).clamp(max=1)
 
-# get_spawn gives every agent a place to respawn. For an agent that was killed it is the first of a few random places
-# that touches no rock or star and is far enough from every living agent. Where none of them is, it is the place
-# farthest from every living agent among those that touch no rock or star.
-# Output: (worlds, agents, 2), of which only the rows of the dead are meaningful
-def get_spawn(sim: Simulation, dead: Tensor) -> Tensor:
-    spawn = torch.zeros_like(sim.position[:, sim.agent_ids]) # (worlds, agents, 2)
-    world, agent = dead.nonzero(as_tuple=True) # (deaths,), where each death was
-    size = sim.radius[:, sim.agent_ids][world, agent] # (deaths,), the radius of each agent that died
-    reach = sim.world_radius[world] - size # (deaths,), touching the boundary
-    tries = get_random_vectors(world.shape[0], spawn_tries, scale=reach[:, None, None]) # (deaths, tries, 2), anywhere
-    living = sim.position[:, sim.agent_ids][world] # (deaths, agents, 2), every agent in the same world
-    gap = magnitude(tries[:, :, None, :] - living[:, None, :, :]) # (deaths, tries, agents)
-    gap = gap.masked_fill(dead[world][:, None, :], torch.inf) # the dead are no longer there to be near
-    clearance = gap.min(dim=-1).values # (deaths, tries), the distance from each place to the nearest living agent
+# get_spawn gives every agent the place where it will respawn if it is killed in the next few steps. Each world draws
+# many random places and puts them in order: first those that touch no rock or star and are far enough from every
+# agent, as they were drawn, and then the rest from the farthest from every agent to the nearest, with those that
+# touch a rock or star last. Each agent of the world takes one place from the front of that order, so no two agents
+# share a place, and nearly every agent has a good one.
+# Output: (worlds, agents, 2)
+def get_spawn(sim: Simulation) -> Tensor:
+    size = sim.radius[:, sim.agent_ids].max(dim=1).values # (worlds,), the radius of the largest agent
+    reach = sim.world_radius - size # (worlds,), touching the boundary
+    tries = get_random_vectors(sim.world_count, spawn_tries, scale=reach[:, None, None]) # (worlds, tries, 2), anywhere
+    gap = magnitude(tries[:, :, None, :] - sim.position[:, None, sim.agent_ids, :]) # (worlds, tries, agents)
+    clearance = gap.min(dim=-1).values # (worlds, tries), the distance from each place to the nearest agent
     ids = torch.cat([sim.rock_ids, sim.star_ids]) # the things an agent should not respawn on
-    room = torch.cat([sim.radius[:, sim.rock_ids], sim.collection_radius], dim=1)[world] # (deaths, things), their radii
-    spacing = magnitude(tries[:, :, None, :] - sim.position[:, ids][world][:, None, :, :]) # (deaths, tries, things)
-    blocked = (spacing < room[:, None, :] + size[:, None, None]).any(dim=-1) # (deaths, tries), touching a rock or star
-    clearance = clearance.masked_fill(blocked, -torch.inf) # such a place is never the farthest
-    good = clearance >= spawn_clearance
-    choice = torch.where(good.any(dim=-1), good.long().argmax(dim=-1), clearance.argmax(dim=-1)) # (deaths,)
-    spawn[world, agent] = tries[torch.arange(world.shape[0]), choice]
-    return spawn
+    room = torch.cat([sim.radius[:, sim.rock_ids], sim.collection_radius], dim=1) + size[:, None] # (worlds, things)
+    spacing = magnitude(tries[:, :, None, :] - sim.position[:, None, ids, :]) # (worlds, tries, things)
+    blocked = (spacing < room[:, None, :]).any(dim=-1) # (worlds, tries), where an agent would touch a rock or a star
+    clearance = clearance.masked_fill(blocked, -torch.inf) # such a place comes last
+    merit = torch.where(clearance >= spawn_clearance, torch.inf, clearance) # far enough is as good as a place gets
+    order = merit.argsort(dim=-1, descending=True, stable=True) # (worlds, tries), the best places first
+    place = order[:, :agent_count] # (worlds, agents), one place for each agent
+    return tries.gather(1, place[:, :, None].expand(-1, -1, 2))
 
-# respawn sends every agent that was killed at this step to a place away from the living, and says what killed it.
+# respawn sends every agent that was killed at this step to the place kept for it, and says what killed it.
 # Output: (worlds, agents, 2), true where it was killed by a harvester's blade, by an attacker's blade
 def respawn(sim: Simulation) -> Tensor:
     blade_hit = sim.overlap[:, sim.blade_ids[:, None], sim.agent_ids[None, :]] > 0 # (worlds, blades, agents)
@@ -94,7 +92,7 @@ def respawn(sim: Simulation) -> Tensor:
     sim.grace = torch.where(dead, grace_steps, (sim.grace - 1).clamp(min=0)) # a new grace period for the dead
     loss = torch.where(sim.is_attacker, attacker_death_cost, 1.0) # (agents,), the share of the score lost on death
     sim.score = torch.where(dead, sim.score * (1 - loss), sim.score)
-    spawn = get_spawn(sim, dead) # (worlds, agents, 2)
+    spawn = sim.spawn # (worlds, agents, 2), chosen when the bots last thought
     owner = is_owner.long().argmax(dim=1) # (blades,), which agent each blade belongs to
     agent_mask = dead.unsqueeze(-1) # (worlds, agents, 1)
     blade_mask = dead[:, owner].unsqueeze(-1) # (worlds, blades, 1)
@@ -103,6 +101,18 @@ def respawn(sim: Simulation) -> Tensor:
     sim.position[:, sim.blade_ids] = torch.where(blade_mask, spawn[:, owner], sim.position[:, sim.blade_ids])
     sim.velocity[:, sim.blade_ids] = torch.where(blade_mask, 0, sim.velocity[:, sim.blade_ids])
     return cause
+
+# get_penalty gives what is taken from each agent's reward at this step, before it is scaled. For an attacker it is
+# the distance to its nearest harvester as a share of how far it can see: 0 beside one, 1 with none in view. For a
+# harvester it is nothing. So an attacker is charged for every moment it spends away from the harvesters, and less
+# the nearer it is. The score is left alone.
+# Output: (worlds, agents)
+def get_penalty(sim: Simulation) -> Tensor:
+    offset = sim.position[:, sim.attacker_ids, None, :] - sim.position[:, None, sim.harvester_ids, :]
+    gap = magnitude(offset).min(dim=-1).values # (worlds, attackers), offset being (worlds, attackers, harvesters, 2)
+    penalty = torch.zeros_like(sim.score)
+    penalty[:, sim.is_attacker] = (gap / view_radius).clamp(max=1)
+    return penalty
 
 def integrate(sim: Simulation):
     dt = time_step
