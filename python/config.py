@@ -50,8 +50,11 @@ charge_time = 120
 star_value = 100
 kill_value = 100
 score_decay = 0.002
+
 grace_time = 1.0 # seconds after a respawn or a reset in which an agent can neither kill nor be killed
 grace_steps = round(grace_time / time_step)
+spawn_clearance = 400 # an agent respawns at least this far from every living agent, where such a place is found
+spawn_tries = 32 # the number of random places considered for each respawn
 
 score_scale = 0.05 / star_value
 reward_scale = 1 / star_value

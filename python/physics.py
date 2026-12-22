@@ -53,7 +53,31 @@ def charge(sim: Simulation):
     sim.score += star_value * award.sum(dim=1) - score_decay * time_step * sim.score # (worlds, agents)
     sim.charge = torch.where(drained, 0, sim.charge + time_step / charge_time).clamp(max=1)
 
-# respawn sends every agent that was killed at this step to a random place, and says what killed it.
+# get_spawn gives every agent a place to respawn. For an agent that was killed it is the first of a few random places
+# that touches no rock or star and is far enough from every living agent. Where none of them is, it is the place
+# farthest from every living agent among those that touch no rock or star.
+# Output: (worlds, agents, 2), of which only the rows of the dead are meaningful
+def get_spawn(sim: Simulation, dead: Tensor) -> Tensor:
+    spawn = torch.zeros_like(sim.position[:, sim.agent_ids]) # (worlds, agents, 2)
+    world, agent = dead.nonzero(as_tuple=True) # (deaths,), where each death was
+    size = sim.radius[:, sim.agent_ids][world, agent] # (deaths,), the radius of each agent that died
+    reach = sim.world_radius[world] - size # (deaths,), touching the boundary
+    tries = get_random_vectors(world.shape[0], spawn_tries, scale=reach[:, None, None]) # (deaths, tries, 2), anywhere
+    living = sim.position[:, sim.agent_ids][world] # (deaths, agents, 2), every agent in the same world
+    gap = magnitude(tries[:, :, None, :] - living[:, None, :, :]) # (deaths, tries, agents)
+    gap = gap.masked_fill(dead[world][:, None, :], torch.inf) # the dead are no longer there to be near
+    clearance = gap.min(dim=-1).values # (deaths, tries), the distance from each place to the nearest living agent
+    ids = torch.cat([sim.rock_ids, sim.star_ids]) # the things an agent should not respawn on
+    room = torch.cat([sim.radius[:, sim.rock_ids], sim.collection_radius], dim=1)[world] # (deaths, things), their radii
+    spacing = magnitude(tries[:, :, None, :] - sim.position[:, ids][world][:, None, :, :]) # (deaths, tries, things)
+    blocked = (spacing < room[:, None, :] + size[:, None, None]).any(dim=-1) # (deaths, tries), touching a rock or star
+    clearance = clearance.masked_fill(blocked, -torch.inf) # such a place is never the farthest
+    good = clearance >= spawn_clearance
+    choice = torch.where(good.any(dim=-1), good.long().argmax(dim=-1), clearance.argmax(dim=-1)) # (deaths,)
+    spawn[world, agent] = tries[torch.arange(world.shape[0]), choice]
+    return spawn
+
+# respawn sends every agent that was killed at this step to a place away from the living, and says what killed it.
 # Output: (worlds, agents, 2), true where it was killed by a harvester's blade, by an attacker's blade
 def respawn(sim: Simulation) -> Tensor:
     blade_hit = sim.overlap[:, sim.blade_ids[:, None], sim.agent_ids[None, :]] > 0 # (worlds, blades, agents)
@@ -70,8 +94,7 @@ def respawn(sim: Simulation) -> Tensor:
     sim.grace = torch.where(dead, grace_steps, (sim.grace - 1).clamp(min=0)) # a new grace period for the dead
     loss = torch.where(sim.is_attacker, attacker_death_cost, 1.0) # (agents,), the share of the score lost on death
     sim.score = torch.where(dead, sim.score * (1 - loss), sim.score)
-    reach = sim.world_radius[:, None] - sim.radius[:, sim.agent_ids] # (worlds, agents), touching the boundary
-    spawn = get_random_vectors(sim.world_count, agent_count, scale=reach[:, :, None]) # (worlds, agents, 2), anywhere
+    spawn = get_spawn(sim, dead) # (worlds, agents, 2)
     owner = is_owner.long().argmax(dim=1) # (blades,), which agent each blade belongs to
     agent_mask = dead.unsqueeze(-1) # (worlds, agents, 1)
     blade_mask = dead[:, owner].unsqueeze(-1) # (worlds, blades, 1)
