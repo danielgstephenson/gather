@@ -25,6 +25,8 @@ rock_count: int = _params['rock_count']
 star_radius: float = _params['star_radius']
 view_radius: float = _params['view_radius']
 
+attacker_death_cost = 0.1 # the share of its score an attacker loses when it dies. A harvester loses all of it
+
 harvester_radius = 15
 harvester_blade_radius = 10
 attacker_radius = 30
@@ -71,8 +73,8 @@ rock_view_count = 8
 harvester_view_count = 5 # how many other harvesters an agent can attend to
 attacker_view_count = 5 # how many other attackers
 
-hold_time = 0.5 # the mean time an action stays in force (in seconds)
-action_noise = 0.2
+hold_time = 0.25 # the mean time an action stays in force (in seconds)
+action_noise = 0.1
 choice_stride = 10 # simulation steps between the steps at which a bot thinks and may get to choose
 
 world_count = 150 # the number of worlds per simulation
@@ -82,7 +84,7 @@ block_size = 500 # the number of simulation steps per block
 block_count = 48 # the number of blocks before a world is reset
 epoch_size = 1 # the number of blocks per epoch, after which the log and the checkpoint are written
 burn_in = 10 # the number of epochs before the first update of the target model
-target_interval = 1 # the number of epochs between target model updates, after the burn-in 
+target_interval = 10 # the number of epochs between target model updates, after the burn-in 
 horizon_interval = 10 # the number of epochs between horizon updates, after the burn-in
 
 horizon_start = 1.0 # the expected horizon when training begins (in seconds)

@@ -17,10 +17,10 @@ log_file = open(log_path, 'a', buffering=1) # append, so the record survives res
 def log(message: str):
     log_file.write(message + '\n')
 
-train_harvesters = False # whether this run trains the harvesters. When it is off they only play, from their checkpoint
+train_harvesters = True # whether this run trains the harvesters. When it is off they only play, from their checkpoint
 train_attackers = True # the same for the attackers
 
-learning_rate = 1e-3 # while the horizon climbs
+learning_rate = 1e-4 # while the horizon climbs
 learning_rate_min = 1e-5 # where the rate settles
 learning_rate_half_life = 100 # epochs for the rate to halve, once the horizon is at its maximum
 raises = round((horizon_max - horizon_start) / horizon_step) # the number of times the horizon is raised

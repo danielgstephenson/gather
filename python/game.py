@@ -73,8 +73,8 @@ sim = Simulation(world_count=1)
 reset(sim, torch.ones(1, dtype=torch.bool))
 sim.harvester_model.eval()
 sim.attacker_model.eval()
-sim.action_noise = 0.2
-sim.hold_time = 0.5
+# sim.action_noise = 0.0
+# sim.hold_time = 0.1
 model_epoch: dict[str, int | None] = {} # the epoch each kind's model was trained to, or None if it is untrained
 for kind, model in (('harvester', sim.harvester_model), ('attacker', sim.attacker_model)):
     checkpoint = load_checkpoint(kind, sim.device)

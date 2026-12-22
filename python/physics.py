@@ -68,7 +68,8 @@ def respawn(sim: Simulation) -> Tensor:
     cause = torch.stack([by_harvester, by_attacker], dim=-1) # (worlds, agents, 2), harvester first as everywhere
     dead = cause.any(dim=-1) # (worlds, agents)
     sim.grace = torch.where(dead, grace_steps, (sim.grace - 1).clamp(min=0)) # a new grace period for the dead
-    sim.score = torch.where(dead, 0, sim.score)    
+    loss = torch.where(sim.is_attacker, attacker_death_cost, 1.0) # (agents,), the share of the score lost on death
+    sim.score = torch.where(dead, sim.score * (1 - loss), sim.score)
     reach = sim.world_radius[:, None] - sim.radius[:, sim.agent_ids] # (worlds, agents), touching the boundary
     spawn = get_random_vectors(sim.world_count, agent_count, scale=reach[:, :, None]) # (worlds, agents, 2), anywhere
     owner = is_owner.long().argmax(dim=1) # (blades,), which agent each blade belongs to
