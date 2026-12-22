@@ -172,5 +172,5 @@ def step(sim: Simulation):
     sim.step_count += 1
     if sim.step_count % choice_stride == 0: # the bots think on the next step, and only then is an observation used
         sim.observation = observe(sim)
-    reward = reward_scale * ((sim.score - score) / time_step - penalty_rate * get_penalty(sim)) # (worlds, agents)
+    reward = reward_scale * ((sim.score - score) / time_step - distance_penalty * get_penalty(sim)) # (worlds, agents)
     record(sim, observation, reward, opportunity, cause)

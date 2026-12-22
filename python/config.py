@@ -50,7 +50,7 @@ kill_value = 100
 score_decay = 0.002
 
 attacker_death_cost = 0 # the share of its score an attacker loses when it dies. A harvester loses all of it
-penalty_rate = 0.5 # points a second off the reward of an attacker with no harvester in view, and less with one nearer
+distance_penalty = 2 # points per second off the reward of an attacker with no harvester in view, and less with one nearer
 grace_time = 1.0 # seconds after a respawn or a reset in which an agent can neither kill nor be killed
 grace_steps = round(grace_time / time_step)
 spawn_clearance = 400 # an agent respawns at least this far from every living agent, where such a place is found
