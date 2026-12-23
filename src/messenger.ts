@@ -105,8 +105,8 @@ interface Credentials {
 }
 
 export function getCredentials(): Credentials | null {
-  const keyPath = join(import.meta.dirname, '..', '..', 'sis-key.pem')
-  const certPath = join(import.meta.dirname, '..', '..', 'sis-cert.pem')
+  const keyPath = join(import.meta.dirname, '..', '..', 'abstract-key.pem')
+  const certPath = join(import.meta.dirname, '..', '..', 'abstract-cert.pem')
   const exists = existsSync(keyPath) && existsSync(certPath)
   if (!exists) return null
   const key = readFileSync(keyPath)
