@@ -55,6 +55,14 @@ export class Client {
       if (device.bindDown('South')) y += 1
       if (device.bindDown('East')) x += 1
       if (device.bindDown('West')) x -= 1
+      if (device.bindDown('ZoomIn')) {
+        this.input.zoom += 0.1
+        this.input.onZoom()
+      }
+      if (device.bindDown('ZoomOut')) {
+        this.input.zoom -= 0.1
+        this.input.onZoom()
+      }
     }
     let dir = normalize([x, y])
     if (this.input.mouseButtons.get(0)) dir = normalize(this.input.mousePosition)

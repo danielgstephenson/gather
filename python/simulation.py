@@ -88,8 +88,8 @@ class Simulation:
         self.spawn = torch.zeros(self.world_count, agent_count, 2, dtype=physics_dtype) # where each agent would respawn
         self.pilot = torch.full((self.world_count, agent_count), -1, dtype=torch.long) # (worlds, agents), -1 means the bot decides
         self.action = torch.zeros(self.world_count, agent_count, dtype=torch.long) # (worlds, agents), the action in force
-        shape = (self.world_count, agent_count, action_count)
-        self.advantage = torch.zeros(shape, dtype=physics_dtype) # each bot's advantages when it last thought
+        shape = (self.world_count, agent_count, 2)
+        self.gradient = torch.zeros(shape, dtype=physics_dtype) # each bot's value gradient when it last thought
     def setup_model(self):
         self.observation = observe(self) # each field is (worlds, agents, ...)
         observation = self.observation
@@ -146,7 +146,7 @@ def think(sim: Simulation) -> Tensor:
     for model, kind in ((sim.harvester_model, sim.is_harvester), (sim.attacker_model, sim.is_attacker)):
         archive = select(sim.observation, kind) # what the agents of that kind observe
         bags = get_bags(sim, kind) # memories from before this step
-        choice[:, kind], token1, token2, sim.advantage[:, kind] = model.think(archive, *bags)
+        choice[:, kind], token1, token2, sim.gradient[:, kind] = model.think(archive, *bags)
         remember(sim, token1, token2, kind)
     return choice
 

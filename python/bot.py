@@ -1,11 +1,12 @@
 # The model. Its values do not change under a global turn, and its choice of thrust turns with the world.
+# It has no head for actions: a bot thrusts the way its value rises fastest with its own velocity.
 
 import torch
 from torch import nn, Tensor
 from observe import Archive
 from memory import Bag
 from recall import Recall
-from equivariance import Bundle, EquivariantBlock, EquivariantPool, Gate, Mix
+from equivariance import Bundle, EquivariantBlock, EquivariantPool, Mix
 from equivariance import add, concat, get_invariants, pack, split
 from config import *
 
@@ -16,7 +17,7 @@ def read(tokens: Tensor, scalar_count: int, flagged: bool = True) -> tuple[Bundl
     hidden = tokens[..., -1] < 0.5 if flagged else torch.zeros(tokens.shape[:-1], dtype=torch.bool)
     return split(body, scalar_count), hidden
 
-thrusts = torch.complex(action_tensor[1:, 0], action_tensor[1:, 1]) # (actions - 1,), each a unit complex number
+own_velocity = slice(observer_scalar_count, observer_scalar_count + 2) # where an observer token holds its velocity
 assert not action_tensor[0].any() # the first action is to stop, and every other is a thrust
 
 def get_head(size_in: int, size_out: int, hidden_size: int) -> nn.Sequential: # an ordinary network
@@ -31,19 +32,6 @@ class InvariantHead(nn.Module): # numbers that a global turn leaves alone, from 
     def forward(self, bundle: Bundle) -> Tensor: # (batch, size_out)
         invariants = get_invariants(self.narrow(bundle.vectors)) # (batch, narrow_count ** 2)
         return self.net(torch.cat([bundle.scalars, invariants], dim=-1))
-    def __call__(self, bundle: Bundle) -> Tensor: # gives a call the types of forward
-        return super().__call__(bundle)
-
-class PreferenceHead(nn.Module): # one vector from a bundle: the way the bot would most like to thrust
-    def __init__(self, scalar_count: int, vector_count: int, narrow_count: int):
-        super().__init__()
-        self.still = InvariantHead(scalar_count, vector_count, narrow_count, scalar_count) # the gates are made from it
-        self.gate = Gate(scalar_count, vector_count) # how far to scale and swing each vector, given the situation
-        self.mix = Mix(vector_count, 1) # blends the gated vectors into one
-        nn.init.zeros_(self.mix.weight) # no preference until training says otherwise
-    def forward(self, bundle: Bundle) -> Tensor: # (batch,), complex
-        gates = self.gate(nn.functional.silu(self.still(bundle))) # (batch, vector_count), complex
-        return self.mix(gates * bundle.vectors).squeeze(-1)
     def __call__(self, bundle: Bundle) -> Tensor: # gives a call the types of forward
         return super().__call__(bundle)
 
@@ -70,7 +58,6 @@ class Bot(nn.Module):
         self.recall2 = Recall(scalar_count, vector_count, heads, ring_stride1) # recent memories, starting at zero
         self.recall3 = Recall(scalar_count, vector_count, heads, ring_stride2) # memories spaced further apart
         self.value_head = InvariantHead(*counts, 1) # takes the sum of the summaries
-        self.preference_head = PreferenceHead(*counts) # the thrust the bot would most like, from the same sum
     # embed adds the observer to each token and pulls out whether it is hidden
     def embed(self, block: nn.Module, tokens: Tensor, scalar_count: int, observer: Bundle) -> tuple[Bundle, Tensor]:
         bundle, hidden = read(tokens, scalar_count) # (batch, token_count, ...), (batch, token_count)
@@ -109,14 +96,6 @@ class Bot(nn.Module):
         return summary2, summary3
     def judge(self, summary: Bundle) -> Tensor: # one value for each summed summary
         return self.value_head(summary).squeeze(-1) # (batch,)
-    # advantage gives how much worse each action is than the thrust the bot would most like. It is read off one
-    # vector, the preference: a thrust loses by how far it disagrees with it, and stopping is as bad as a thrust
-    # at right angles.
-    def advantage(self, summary: Bundle) -> Tensor:
-        preference = self.preference_head(summary) # (batch,), complex
-        agreement = (preference[:, None] * thrusts.conj()).real # (batch, actions - 1), a dot product with each thrust
-        both = torch.cat([torch.zeros_like(agreement[:, :1]), agreement], dim=-1) # (batch, actions), stop first
-        return both - preference.abs()[:, None] # nothing beats a thrust straight along the preference
     def summarize(self, archive: Archive, memories1: Bag, memories2: Bag) -> Bundle: # the sum of the three levels
         summary1 = self.encode1(archive)
         summary2, summary3 = self.recall(archive, summary1, memories1, memories2)
@@ -124,18 +103,21 @@ class Bot(nn.Module):
     def value(self, archive: Archive, memories1: Bag, memories2: Bag) -> Tensor: # the archive's leading shape back
         lead = archive.observer.shape[:-1] # (worlds, agents) when acting, (samples,) when training
         return self.judge(self.summarize(archive, memories1, memories2)).reshape(lead)
-    def Q(self, archive: Archive, memories1: Bag, memories2: Bag, action: Tensor) -> Tensor: # the action-value function
-        summary = self.summarize(archive, memories1, memories2)
-        advantage = self.advantage(summary).gather(-1, action.reshape(-1, 1)).squeeze(-1) # (batch,)
-        return (self.judge(summary) + advantage).reshape(action.shape) # the action's shape in and out
-    # think gives each agent's choice, the two tokens to remember, and the advantages the choice was made from
+    # think gives each agent's choice, the two tokens to remember, and the gradient the choice was made from.
+    # The gradient is of the agent's value with respect to its own velocity: the way it would most like to be moving.
+    # The agent takes the thrust that agrees with it most, and stops only when the gradient is zero.
     def think(self, archive: Archive, memories1: Bag, memories2: Bag) -> tuple[Tensor, Bundle, Bundle, Tensor]:
-        lead = archive.observer.shape[:-1] # (worlds, agents)
-        with torch.no_grad():
-            token1 = self.encode1(archive) # (worlds * agents, ...), the present
+        observer = archive.observer.detach().clone().requires_grad_() # (worlds, agents, 7), to differentiate by
+        with torch.enable_grad():
+            token1 = self.encode1(archive._replace(observer=observer)) # (worlds * agents, ...), the present
             summary2, summary3 = self.recall(archive, token1, memories1, memories2)
             token2 = add(token1, summary2) # the present with what level 2 recalled
-            advantage = self.advantage(add(token2, summary3)) # (worlds * agents, actions)
-            best = advantage == advantage.max(dim=-1, keepdim=True).values # every action, with no preference
-            choice = torch.where(best, torch.rand_like(advantage), -1.0).argmax(dim=-1) # a tie is settled at random
-        return choice.reshape(lead), token1, token2, advantage.reshape(*lead, -1) # the tokens are remembered
+            value = self.judge(add(token2, summary3)) # (worlds * agents,)
+            slope, = torch.autograd.grad(value.sum(), observer) # (worlds, agents, 7), each value by its own observer
+        gradient = slope[..., own_velocity] # (worlds, agents, 2)
+        agreement = gradient @ action_tensor.T # (worlds, agents, actions), a dot product with each thrust, 0 for stop
+        best = agreement == agreement.max(dim=-1, keepdim=True).values # every action, when the gradient is zero
+        choice = torch.where(best, torch.rand_like(agreement), -1.0).argmax(dim=-1) # a tie is settled at random
+        def keep(token: Bundle) -> Bundle: # a remembered token carries no graph
+            return Bundle(token.scalars.detach(), token.vectors.detach())
+        return choice, keep(token1), keep(token2), gradient # the tokens are remembered

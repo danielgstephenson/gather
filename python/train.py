@@ -84,20 +84,16 @@ def get_targets(learner: Learner) -> Tensor:
     kind = learner.kind
     with torch.no_grad():
         archive, bags = select(sim.observation, kind), get_bags(sim, kind)
-        target[:, kind] = learner.target_model.Q(archive, *bags, sim.action[:, kind])
+        target[:, kind] = learner.target_model.value(archive, *bags)
     targets = torch.zeros_like(sim.rewards) # (worlds, agents, block_size)
     for j in reversed(range(sim.block_size)):
         target = end_prob * sim.rewards[:, :, j] + (1 - end_prob) * target
         targets[:, :, j] = target
     return targets
 
-def get_losses(model: Bot, archive: Archive, bag1: Bag, bag2: Bag, action: Tensor, target: Tensor) -> tuple[Tensor, Tensor]:
-    summary = model.summarize(archive, bag1, bag2) # a bundle, (batch, ...)
-    value = model.judge(summary) # (batch,)
-    advantage = model.advantage(summary).gather(-1, action[:, None]).squeeze(-1) # (batch,), of the action in force
-    value_loss = (target - value).square().mean() # the value alone, as before
-    action_loss = (target - value.detach() - advantage).square().mean() # what the action adds, the value left as it is
-    return value_loss, action_loss
+def get_loss(model: Bot, archive: Archive, bag1: Bag, bag2: Bag, target: Tensor) -> Tensor:
+    value = model.value(archive, bag1, bag2) # (batch,)
+    return (target - value).square().mean()
 
 def get_batch_bags(steps: Tensor) -> tuple[Bag, Bag]: # the bags each sample had when it was played
     world, agent, step = torch.unravel_index(steps, sim.rewards.shape)
@@ -114,19 +110,17 @@ def train(learner: Learner) -> float:
     steps = opportunities.flatten().nonzero().squeeze(-1) # (samples,), those steps
     samples = Archive(*(get_samples(buffer, steps) for buffer in sim.archive)) # every field, at those steps
     targets = targets.flatten()[steps] # (samples,)
-    actions = sim.actions.flatten()[steps] # (samples,), the action in force at each
-    value_total, action_total = 0.0, 0.0
+    loss_total = 0.0
     batches = torch.randperm(targets.shape[0]).split(batch_size)
     for batch in batches:
         batch_archive = Archive(*(field[batch] for field in samples))
         bags = get_batch_bags(steps[batch])
-        value_loss, action_loss = get_losses(learner.model, batch_archive, *bags, actions[batch], targets[batch])
+        loss = get_loss(learner.model, batch_archive, *bags, targets[batch])
         learner.opt.zero_grad()
-        (value_loss + action_loss).backward()
+        loss.backward()
         learner.opt.step()
-        value_total += value_loss.item()
-        action_total += action_loss.item()
-    r2 = 1 - value_total / (targets.var().item() * len(batches)) # share of the targets' variance the value explains
+        loss_total += loss.item()
+    r2 = 1 - loss_total / (targets.var().item() * len(batches)) # share of the targets' variance the value explains
     return r2
 
 # get_rate gives how often something happens to one kind of agent, per bot of that kind per minute.

@@ -29,6 +29,17 @@ def send(message: dict):
 
 inbox: queue.Queue = queue.Queue()
 
+# A step on which the bots think takes longer than a tick, so a message sent the moment its step is done would
+# arrive unevenly. Each message is held instead until a fixed delay after its tick, and a thread sends it then.
+send_delay = 0.06 # seconds from a step's tick to its messages being sent, longer than any one step takes
+outbox: queue.Queue = queue.Queue() # (when to send, message), in the order they are to be sent
+
+def write_stdout():
+    while True:
+        when, message = outbox.get()
+        time.sleep(max(0.0, when - time.perf_counter()))
+        send(message)
+
 def read_stdin():
     for line in sys.stdin:
         try:
@@ -89,6 +100,7 @@ def main():
     player_actions = torch.zeros(agent_count, dtype=torch.long)
     piloted = torch.zeros(agent_count, dtype=torch.bool)
     threading.Thread(target=read_stdin, daemon=True).start()
+    threading.Thread(target=write_stdout, daemon=True).start()
     world_radius = round(sim.world_radius[0].item(), 2)
     send({ "type": "init", "world_radius": world_radius, "orbs": describe(sim) })
     record({
@@ -124,6 +136,7 @@ def main():
                         for agent in changed.nonzero().flatten().tolist():
                             record({"type": "event", "step": sim.step_count, "event": name, "agent": agent})
         sim.pilot[0,:] = torch.where(piloted, player_actions, -1)
+        send_time = next_tick + send_delay # when this step's messages go out
         step_count = sim.step_count # the step about to be taken
         thinking = step_count % choice_stride == 0 # the bots think on this step
         before_position = sim.position[0, sim.agent_ids].clone() # (agents, 2), where a death at this step happens
@@ -140,8 +153,8 @@ def main():
                 "grace": (sim.grace[0] > 0).nonzero().flatten().tolist(), # the agents in their grace period
             }
         step(sim)
-        if thinking: # what the bots made of it: their advantages, looked up from the step, and the actions in force
-            state["advantages"] = rounded(sim.advantage[0], 6) # (agents, actions), of each bot, piloted or not
+        if thinking: # what the bots made of it: their value gradients, and the actions in force
+            state["gradients"] = rounded(sim.gradient[0], 6) # (agents, 2), of each bot, piloted or not
             in_force = torch.where(sim.pilot[0] >= 0, sim.pilot[0], sim.action[0]) # (agents,), a player's or the bot's
             state["actions"] = in_force.tolist()
             record(state)
@@ -158,12 +171,12 @@ def main():
             record({"type": "event", "step": step_count, "event": "drained", "star": star})
         stars = [[round(x, 2), round(y, 2)] for x, y in sim.position[0, sim.star_ids].tolist()]
         if stars != sent_stars:
-            send({ "type": "stars", "positions": stars })
+            outbox.put((send_time, { "type": "stars", "positions": stars }))
             sent_stars = stars
         positions = [[round(x, 2), round(y, 2)] for x, y in sim.position[0, mover_ids].tolist()]
         charges = [round(x, 3) for x in sim.charge[0].tolist()]
         scores = [round(x, 2) for x in sim.score[0].tolist()]
-        send({ "type": "state", "positions": positions, "charges": charges, "scores": scores})
+        outbox.put((send_time, { "type": "state", "positions": positions, "charges": charges, "scores": scores}))
         now = time.perf_counter()
         next_tick = max(next_tick + time_step, now - 0.25)
         time.sleep(max(0.0, next_tick - now))
