@@ -20,6 +20,7 @@ export type StarsMessage = {
 
 export type StateMessage = {
   type: 'state'
+  step: number // the steps the game has taken, which says when this state was
   positions: Position[]
   charges: number[]
   scores: number[]

@@ -8,6 +8,9 @@ import { Star } from './orb/star.js'
 import { Rock } from './orb/rock.js'
 import { Agent } from './orb/agent.js'
 import { Blade } from './orb/blade.js'
+import { Timeline } from './timeline.js'
+
+const leap = 100 // an orb that moves further than this between two states has respawned, and is not slid there
 export type Camera = {
   position: Position
   zoom: number
@@ -31,6 +34,7 @@ export class Theater extends Container {
   movers: Orb[] = []
   links: [number, number][] = []
   id: number | null = null
+  timeline = new Timeline()
   camera = {
     position: [0, 0],
     zoom: 0,
@@ -78,6 +82,7 @@ export class Theater extends Container {
       if (orbInfo.owner != null) this.links.push([orbInfo.owner, i])
     })
     this.movers = this.orbs.filter(orb => !(orb instanceof Star))
+    this.timeline.clear()
     this.visible = true
   }
 
@@ -85,10 +90,22 @@ export class Theater extends Container {
     positions.forEach(([x, y], i) => this.stars[i]?.setPosition(x, y))
   }
 
-  update(state: StateMessage): void {
-    state.charges.forEach((charge, i) => (this.stars[i].charge = charge))
-    state.scores.forEach((score, i) => (this.agents[i].score = score))
-    state.positions.forEach(([x, y], i) => this.movers[i]?.setPosition(x, y))
+  receive(state: StateMessage): void {
+    this.timeline.receive(state, performance.now())
+  }
+
+  // draw shows the world as it was a short time ago, and gives the state its scores and charges are from
+  draw(): StateMessage | null {
+    const moment = this.timeline.sample(performance.now())
+    if (moment == null) return null
+    const { before, after, share } = moment
+    before.charges.forEach((charge, i) => (this.stars[i].charge = charge))
+    before.scores.forEach((score, i) => (this.agents[i].score = score))
+    before.positions.forEach(([x, y], i) => {
+      const [dx, dy] = [after.positions[i][0] - x, after.positions[i][1] - y]
+      const slide = Math.hypot(dx, dy) < leap ? share : 0 // an orb that respawned stays put until its new state
+      this.movers[i]?.setPosition(x + slide * dx, y + slide * dy)
+    })
     this.stars.forEach(star => star.update())
     this.links.forEach(([owner, blade], k) => {
       const a = this.orbs[owner]?.container.position
@@ -102,6 +119,7 @@ export class Theater extends Container {
       }
     }
     this.layout()
+    return before
   }
 
   setId(id: number): void {

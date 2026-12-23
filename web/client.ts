@@ -31,8 +31,7 @@ export class Client {
       this.theater.placeStars(message.positions)
     })
     this.socket.on('state', (state: StateMessage) => {
-      this.theater.update(state)
-      this.hud.update(state)
+      this.theater.receive(state)
     })
     this.socket.on('id', (id: number) => {
       this.theater.setId(id)
@@ -44,6 +43,10 @@ export class Client {
       this.theater.camera.zoom = this.input.zoom
       this.theater.layout()
     }
+    this.app.ticker.add(() => {
+      const state = this.theater.draw() // at every refresh of the screen, whether or not a state has just arrived
+      if (state != null) this.hud.update(state)
+    })
     setInterval(() => this.act(), 10)
   }
 

@@ -29,9 +29,10 @@ def send(message: dict):
 inbox: queue.Queue = queue.Queue()
 unattended_time = 600 # seconds of game played whether or not a player is connected. After that, the game waits for one
 
-# A step on which the bots think takes longer than a tick, so a message sent the moment its step is done would
-# arrive unevenly. Each message is held instead until a fixed delay after its tick, and a thread sends it then.
-send_delay = 0.04 # seconds from a step's tick to its messages being sent, longer than any one step takes
+# Each message can be held until a fixed delay after its step's tick, and a thread sends it then. That evens out
+# the sending when some steps take longer than others. The client now shows the world a little in the past and
+# smooths over late arrivals itself, so no delay is needed here.
+send_delay = 0.0 # seconds from a step's tick to its messages being sent
 outbox: queue.Queue = queue.Queue() # (when to send, message), in the order they are to be sent
 
 def write_stdout():
@@ -187,7 +188,8 @@ def main():
         positions = [[round(x, 2), round(y, 2)] for x, y in sim.position[0, mover_ids].tolist()]
         charges = [round(x, 3) for x in sim.charge[0].tolist()]
         scores = [round(x, 2) for x in sim.score[0].tolist()]
-        outbox.put((send_time, { "type": "state", "positions": positions, "charges": charges, "scores": scores}))
+        update = {"type": "state", "step": sim.step_count, "positions": positions, "charges": charges, "scores": scores}
+        outbox.put((send_time, update)) # the step says when the state was, so the client can place it in time
         now = time.perf_counter()
         next_tick = max(next_tick + time_step, now - 0.25)
         time.sleep(max(0.0, next_tick - now))
