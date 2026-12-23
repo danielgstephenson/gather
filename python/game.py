@@ -3,7 +3,7 @@ os.environ.setdefault('GATHER_DEVICE', 'cpu')
 from orb import Agent
 from checkpoint import load_checkpoint
 import json, queue, sys, threading, time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 import torch
 from config import *
 from simulation import Blade, Simulation, step
@@ -34,6 +34,41 @@ unattended_time = 600 # seconds of game played whether or not a player is connec
 # smooths over late arrivals itself, so no delay is needed here.
 send_delay = 0.0 # seconds from a step's tick to its messages being sent
 outbox: queue.Queue = queue.Queue() # (when to send, message), in the order they are to be sent
+
+write_timing = True # whether a line of timings is printed every timing_interval seconds of game
+timing_interval = 10 # seconds of game between those lines
+
+# Timing keeps how long the steps and the bots' thoughts take, and makes a line of it, all in milliseconds:
+#   steps: how many were played, their mean and longest time, and the furthest that one began behind its tick
+#   thoughts: how many there were, their mean and longest time from beginning to done, how many were not done
+#             when their choices were due, and the longest that the game then waited for one
+class Timing:
+    def __init__(self):
+        self.clear()
+    def clear(self):
+        self.steps: list[float] = [] # seconds each step took
+        self.behind = 0.0 # seconds
+        self.thoughts: list[float] = [] # seconds each thought took
+        self.late = 0
+        self.wait = 0.0 # seconds
+    def add_step(self, began: float, tick: float):
+        self.steps.append(time.perf_counter() - began)
+        self.behind = max(self.behind, began - tick)
+    def watch(self, thought: Future, began: float): # a thought that has just begun. Its time is kept when it is done
+        thought.add_done_callback(lambda _: self.thoughts.append(time.perf_counter() - began))
+    def await_thought(self, thought: Future): # a thought whose choices are due
+        began = time.perf_counter()
+        if not thought.done():
+            self.late += 1
+            thought.result() # the step would wait here itself
+            self.wait = max(self.wait, time.perf_counter() - began)
+    def line(self) -> str:
+        mean = lambda values: 1000 * sum(values) / max(1, len(values))
+        steps = f"{len(self.steps)} steps, mean {mean(self.steps):.1f} ms, longest {1000 * max(self.steps):.1f}"
+        thoughts = f"{len(self.thoughts)} thoughts, mean {mean(self.thoughts):.1f} ms"
+        thoughts += f", longest {1000 * max(self.thoughts, default=0):.1f}"
+        late = f"{self.late} late, longest wait {1000 * self.wait:.1f}"
+        return f"timing: {steps}, furthest behind {1000 * self.behind:.1f} | {thoughts}, {late}"
 
 def write_stdout():
     while True:
@@ -120,6 +155,7 @@ def main():
     sent_stars = None
     state: dict = {} # the world at the step the bots last began to think, until what they made of it is known
     paused = False # whether the game is waiting for a player
+    timing = Timing()
     while True:
         while not inbox.empty():
             message = inbox.get()
@@ -148,6 +184,7 @@ def main():
             time.sleep(time_step)
             next_tick = time.perf_counter() # so the game resumes at its own pace, with no steps to catch up
             continue
+        began = time.perf_counter() # when the work of this step starts
         sim.pilot[0,:] = torch.where(piloted, player_actions, -1)
         send_time = next_tick + send_delay # when this step's messages go out
         step_count = sim.step_count # the step about to be taken
@@ -164,7 +201,11 @@ def main():
                 "piloted": piloted.nonzero().flatten().tolist(), # the agents a player is steering
                 "grace": (sim.grace[0] > 0).nonzero().flatten().tolist(), # the agents in their grace period
             }
+        if write_timing and step_count % choice_stride == think_delay and isinstance(sim.thought, Future):
+            timing.await_thought(sim.thought)
         step(sim)
+        if write_timing and thinking and isinstance(sim.thought, Future):
+            timing.watch(sim.thought, began)
         if step_count % choice_stride == think_delay and write_log: # what the bots made of it has just taken effect
             state["gradients"] = rounded(sim.gradient[0], 6) # (agents, 2), of each bot, piloted or not
             in_force = torch.where(sim.pilot[0] >= 0, sim.pilot[0], sim.action[0]) # (agents,), a player's or the bot's
@@ -190,6 +231,11 @@ def main():
         scores = [round(x, 2) for x in sim.score[0].tolist()]
         update = {"type": "state", "step": sim.step_count, "positions": positions, "charges": charges, "scores": scores}
         outbox.put((send_time, update)) # the step says when the state was, so the client can place it in time
+        if write_timing:
+            timing.add_step(began, next_tick) # next_tick is still the tick of the step just played
+            if sim.step_count % round(timing_interval / time_step) == 0:
+                log(timing.line())
+                timing.clear()
         now = time.perf_counter()
         next_tick = max(next_tick + time_step, now - 0.25)
         time.sleep(max(0.0, next_tick - now))
