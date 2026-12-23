@@ -35,6 +35,7 @@ unattended_time = 600 # seconds of game played whether or not a player is connec
 send_delay = 0.0 # seconds from a step's tick to its messages being sent
 outbox: queue.Queue = queue.Queue() # (when to send, message), in the order they are to be sent
 
+think_apart = False # whether the bots think in a thread of their own while the physics goes on, or within the step
 write_timing = True # whether a line of timings is printed every timing_interval seconds of game
 timing_interval = 10 # seconds of game between those lines
 
@@ -65,10 +66,12 @@ class Timing:
     def line(self) -> str:
         mean = lambda values: 1000 * sum(values) / max(1, len(values))
         steps = f"{len(self.steps)} steps, mean {mean(self.steps):.1f} ms, longest {1000 * max(self.steps):.1f}"
+        steps += f", furthest behind {1000 * self.behind:.1f}"
+        if not think_apart:
+            return f"timing: {steps} | the bots think within the step"
         thoughts = f"{len(self.thoughts)} thoughts, mean {mean(self.thoughts):.1f} ms"
         thoughts += f", longest {1000 * max(self.thoughts, default=0):.1f}"
-        late = f"{self.late} late, longest wait {1000 * self.wait:.1f}"
-        return f"timing: {steps}, furthest behind {1000 * self.behind:.1f} | {thoughts}, {late}"
+        return f"timing: {steps} | {thoughts}, {self.late} late, longest wait {1000 * self.wait:.1f}"
 
 def write_stdout():
     while True:
@@ -117,7 +120,8 @@ def parse_actions(values, slot_of: dict[int, int]) -> dict[int, int] | None:
     return parsed
 
 sim = Simulation(world_count=1)
-sim.worker = ThreadPoolExecutor(max_workers=1) # the bots think here while the physics goes on
+if think_apart:
+    sim.worker = ThreadPoolExecutor(max_workers=1) # the bots think here while the physics goes on
 reset(sim, torch.ones(1, dtype=torch.bool))
 sim.harvester_model.eval()
 sim.attacker_model.eval()
