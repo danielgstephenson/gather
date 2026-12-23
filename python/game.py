@@ -12,16 +12,12 @@ from reset import reset
 def log(*args):
     print(*args, file=sys.stderr)
 
-# game.log holds the history of the most recent game, one JSON object on each line. It is replaced at startup.
-#   init: the world, the orbs and the settings, once
-#   state: for every step at which the bots begin to think, the world as they saw it and what they made of it.
-#          It is written think_delay steps later, when their choices take effect, under the step they began at
-#   event: a death, a star collected, a kill, a player taking over an agent or leaving it, on the step it happens,
-#          and the game pausing for want of a player or resuming, with the step it stopped before
-game_log = open(os.path.join(os.path.dirname(__file__), 'game.log'), 'w', buffering=1) # flushed at every line
+write_log = False # whether game.log is written. When it is off, the file is left as it was
+game_log = open(os.path.join(os.path.dirname(__file__), 'game.log'), 'w', buffering=1) if write_log else None
 
 def record(entry: dict):
-    game_log.write(json.dumps(entry, separators=(',', ':')) + "\n")
+    if game_log is not None:
+        game_log.write(json.dumps(entry, separators=(',', ':')) + "\n") # flushed at every line
 
 def rounded(values: torch.Tensor, digits: int = 1) -> list: # a tensor as nested lists of rounded numbers
     return [rounded(row, digits) for row in values] if values.dim() > 1 else [round(x, digits) for x in values.tolist()]
@@ -157,7 +153,7 @@ def main():
         thinking = step_count % choice_stride == 0 # the bots begin to think on this step
         before_position = sim.position[0, sim.agent_ids].clone() # (agents, 2), where a death at this step happens
         before_charge = sim.charge[0].clone() # (stars,)
-        if thinking: # the world as the bots are about to see it
+        if thinking and write_log: # the world as the bots are about to see it
             state = {
                 "type": "state", "step": step_count,
                 "positions": rounded(sim.position[0, mover_ids]), # of every orb but the stars, in the order of init
@@ -168,7 +164,7 @@ def main():
                 "grace": (sim.grace[0] > 0).nonzero().flatten().tolist(), # the agents in their grace period
             }
         step(sim)
-        if step_count % choice_stride == think_delay: # what the bots made of it has just taken effect
+        if step_count % choice_stride == think_delay and write_log: # what the bots made of it has just taken effect
             state["gradients"] = rounded(sim.gradient[0], 6) # (agents, 2), of each bot, piloted or not
             in_force = torch.where(sim.pilot[0] >= 0, sim.pilot[0], sim.action[0]) # (agents,), a player's or the bot's
             state["actions"] = in_force.tolist()
