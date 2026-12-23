@@ -3,6 +3,7 @@ os.environ.setdefault('GATHER_DEVICE', 'cpu')
 from orb import Agent
 from checkpoint import load_checkpoint
 import json, queue, sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
 import torch
 from config import *
 from simulation import Blade, Simulation, step
@@ -13,7 +14,8 @@ def log(*args):
 
 # game.log holds the history of the most recent game, one JSON object on each line. It is replaced at startup.
 #   init: the world, the orbs and the settings, once
-#   state: on every step at which the bots think, the world as they saw it and what they made of it
+#   state: for every step at which the bots begin to think, the world as they saw it and what they made of it.
+#          It is written think_delay steps later, when their choices take effect, under the step they began at
 #   event: a death, a star collected, a kill, a player taking over an agent or leaving it, on the step it happens
 game_log = open(os.path.join(os.path.dirname(__file__), 'game.log'), 'w', buffering=1) # flushed at every line
 
@@ -31,7 +33,7 @@ inbox: queue.Queue = queue.Queue()
 
 # A step on which the bots think takes longer than a tick, so a message sent the moment its step is done would
 # arrive unevenly. Each message is held instead until a fixed delay after its tick, and a thread sends it then.
-send_delay = 0.06 # seconds from a step's tick to its messages being sent, longer than any one step takes
+send_delay = 0.04 # seconds from a step's tick to its messages being sent, longer than any one step takes
 outbox: queue.Queue = queue.Queue() # (when to send, message), in the order they are to be sent
 
 def write_stdout():
@@ -81,6 +83,7 @@ def parse_actions(values, slot_of: dict[int, int]) -> dict[int, int] | None:
     return parsed
 
 sim = Simulation(world_count=1)
+sim.worker = ThreadPoolExecutor(max_workers=1) # the bots think here while the physics goes on
 reset(sim, torch.ones(1, dtype=torch.bool))
 sim.harvester_model.eval()
 sim.attacker_model.eval()
@@ -116,6 +119,7 @@ def main():
     star_set = set(sim.star_ids.tolist())
     mover_ids = torch.tensor([i for i in range(len(sim.orbs)) if i not in star_set], dtype=torch.long)
     sent_stars = None
+    state: dict = {} # the world at the step the bots last began to think, until what they made of it is known
     while True:
         while not inbox.empty():
             message = inbox.get()
@@ -138,10 +142,9 @@ def main():
         sim.pilot[0,:] = torch.where(piloted, player_actions, -1)
         send_time = next_tick + send_delay # when this step's messages go out
         step_count = sim.step_count # the step about to be taken
-        thinking = step_count % choice_stride == 0 # the bots think on this step
+        thinking = step_count % choice_stride == 0 # the bots begin to think on this step
         before_position = sim.position[0, sim.agent_ids].clone() # (agents, 2), where a death at this step happens
         before_charge = sim.charge[0].clone() # (stars,)
-        state: dict = {}
         if thinking: # the world as the bots are about to see it
             state = {
                 "type": "state", "step": step_count,
@@ -153,7 +156,7 @@ def main():
                 "grace": (sim.grace[0] > 0).nonzero().flatten().tolist(), # the agents in their grace period
             }
         step(sim)
-        if thinking: # what the bots made of it: their value gradients, and the actions in force
+        if step_count % choice_stride == think_delay: # what the bots made of it has just taken effect
             state["gradients"] = rounded(sim.gradient[0], 6) # (agents, 2), of each bot, piloted or not
             in_force = torch.where(sim.pilot[0] >= 0, sim.pilot[0], sim.action[0]) # (agents,), a player's or the bot's
             state["actions"] = in_force.tolist()

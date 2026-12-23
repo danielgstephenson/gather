@@ -79,6 +79,7 @@ attacker_view_count = 5 # how many other attackers
 hold_time = 0.25 # the mean time an action stays in force (in seconds)
 action_noise = 0.1
 choice_stride = 10 # simulation steps between the steps at which a bot thinks and may get to choose
+think_delay = 3 # steps from the bots beginning to think to their choices taking effect, the time thinking is allowed
 
 world_count = 150 # the number of worlds per simulation
 batch_size = 1000 # the number of samples per batch
@@ -102,6 +103,7 @@ memory_size = 32 # memories each agent can hold at each level
 assert memory_size >= window_width + block_size // ring_stride1 # training reads a block's bags after it is played
 assert ring_stride1 % choice_stride == 0 # the bot must think on every step at which a memory is written
 assert block_size % choice_stride == 0 # and on the first step of every block
+assert 0 <= think_delay < choice_stride # a choice takes effect before the bots think again
 assert spawn_tries >= agent_count # every agent of a world is kept a different place to respawn
 
 _angles = [2 * pi * k / 8 for k in range(8)] # a leading underscore keeps a name out of a star import

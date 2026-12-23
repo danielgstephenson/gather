@@ -1,12 +1,14 @@
 from __future__ import annotations
+from concurrent.futures import Executor, Future
 import torch
 from torch import Tensor
 from config import *
 from bot import Bot
+from equivariance import Bundle
 from orb import Attacker, Entity, Harvester, Orb, Rock, Star, Agent, Blade
 from observe import Archive, observe, select
 from physics import set_collision, collide, charge, pull, drift, integrate, respawn, get_spawn, get_penalty
-from memory import Ring, remember, get_bags
+from memory import Bag, Ring, remember, get_bags
 from vectors import get_random_vectors, magnitude
 from choose import choose, push
 
@@ -29,6 +31,8 @@ class Simulation:
         self.stars: list[Star] = []
         self.action_noise = action_noise # share of the bot's choices that are made at random
         self.hold_time = hold_time # the mean time an action stays in force (in seconds)
+        self.worker: Executor | None = None # where the bots think. With none, they think within the step
+        self.thought: Thought | Future[Thought] | None = None # what the bots last thought, or are still thinking
         self.build()
     def build(self):
         self.create_orbs()
@@ -131,8 +135,7 @@ class Simulation:
         columns = [torch.as_tensor(v, dtype=physics_dtype, device=device).expand(self.world_count) for v in values]
         return torch.stack(columns, dim=1) # (worlds, n)
 
-def record(sim: Simulation, observation: Archive, reward: Tensor, opportunity: Tensor, cause: Tensor):
-    sim.opportunities[:, :, sim.cursor] = opportunity # (worlds, agents), whether the bot could choose at this step
+def record(sim: Simulation, observation: Archive, reward: Tensor, cause: Tensor):
     sim.actions[:, :, sim.cursor] = sim.action # (worlds, agents), the action in force during this step
     for buffer, field in zip(sim.archive, observation):
         buffer[:, :, sim.cursor] = field
@@ -140,24 +143,44 @@ def record(sim: Simulation, observation: Archive, reward: Tensor, opportunity: T
     sim.deaths[:, :, sim.cursor] = cause # (worlds, agents, 2), whether the bot was killed at this step, and by what
     sim.cursor = (sim.cursor + 1) % sim.block_size
 
-# think gives what every agent would do now, each kind of agent thinking with its own model and its own memories
-def think(sim: Simulation) -> Tensor:
+# The bots think in three parts, so that the thinking itself can run while the physics goes on.
+#   gather: at the first step of a cycle, what each kind of agent observes and may look back on
+#   ponder: the thinking, each kind with its own model. It reads and changes nothing in the simulation
+#   settle: think_delay steps later, what the thinking gave is kept, and the choices are ready to take effect
+Insight = tuple[Archive, Bag, Bag] # what one kind of agent thinks from
+Thought = list[tuple[Tensor, Bundle, Bundle, Tensor]] # for each kind: its choices, two tokens and its gradients
+
+def get_kinds(sim: Simulation) -> tuple[Tensor, Tensor]: # (agents,) each, in the order of the models
+    return sim.is_harvester, sim.is_attacker
+
+def gather(sim: Simulation) -> list[Insight]:
+    return [(select(sim.observation, kind), *get_bags(sim, kind)) for kind in get_kinds(sim)]
+
+def ponder(models: tuple[Bot, Bot], insights: list[Insight]) -> Thought:
+    return [model.think(*insight) for model, insight in zip(models, insights)]
+
+def settle(sim: Simulation) -> Tensor:
+    thought = sim.thought.result() if isinstance(sim.thought, Future) else sim.thought # waiting if it is not done
+    assert thought is not None
+    began = sim.step_count - think_delay # the step the thinking began at, which the observation is still of
     choice = torch.zeros_like(sim.action) # (worlds, agents)
-    for model, kind in ((sim.harvester_model, sim.is_harvester), (sim.attacker_model, sim.is_attacker)):
-        archive = select(sim.observation, kind) # what the agents of that kind observe
-        bags = get_bags(sim, kind) # memories from before this step
-        choice[:, kind], token1, token2, sim.gradient[:, kind] = model.think(archive, *bags)
-        remember(sim, token1, token2, kind)
+    for kind, (chosen, token1, token2, gradient) in zip(get_kinds(sim), thought):
+        choice[:, kind] = chosen
+        sim.gradient[:, kind] = gradient
+        remember(sim, token1, token2, kind, began) # as the memories would be had the thinking taken no time
     return choice
 
 def step(sim: Simulation):
     observation = sim.observation
     score = sim.score.clone() # (worlds, agents), before the step
-    if sim.step_count % choice_stride == 0: # the bot thinks, and may get to choose, only on these steps
-        opportunity = choose(sim, think(sim))
+    place = sim.step_count % choice_stride # where this step is in the cycle
+    if place == 0: # the bots begin to think
         sim.spawn = get_spawn(sim) # where each agent respawns if it is killed before the bots next think
-    else:
-        opportunity = torch.zeros_like(sim.action, dtype=torch.bool) # (worlds, agents), no choices on other steps
+        models = (sim.harvester_model, sim.attacker_model)
+        sim.thought = sim.worker.submit(ponder, models, gather(sim)) if sim.worker else ponder(models, gather(sim))
+    if place == think_delay: # what they thought takes effect, for the bots that get to choose
+        opportunity = choose(sim, settle(sim)) # (worlds, agents)
+        sim.opportunities[:, :, sim.cursor - think_delay] = opportunity # kept with the step the thinking began at
     push(sim)
     sim.measure()
     collide(sim)
@@ -173,4 +196,4 @@ def step(sim: Simulation):
     if sim.step_count % choice_stride == 0: # the bots think on the next step, and only then is an observation used
         sim.observation = observe(sim)
     reward = reward_scale * ((sim.score - score) / time_step - distance_penalty * get_penalty(sim)) # (worlds, agents)
-    record(sim, observation, reward, opportunity, cause)
+    record(sim, observation, reward, cause)
