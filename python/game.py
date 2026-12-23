@@ -16,7 +16,8 @@ def log(*args):
 #   init: the world, the orbs and the settings, once
 #   state: for every step at which the bots begin to think, the world as they saw it and what they made of it.
 #          It is written think_delay steps later, when their choices take effect, under the step they began at
-#   event: a death, a star collected, a kill, a player taking over an agent or leaving it, on the step it happens
+#   event: a death, a star collected, a kill, a player taking over an agent or leaving it, on the step it happens,
+#          and the game pausing for want of a player or resuming, with the step it stopped before
 game_log = open(os.path.join(os.path.dirname(__file__), 'game.log'), 'w', buffering=1) # flushed at every line
 
 def record(entry: dict):
@@ -30,6 +31,7 @@ def send(message: dict):
     sys.stdout.flush()
 
 inbox: queue.Queue = queue.Queue()
+unattended_time = 600 # seconds of game played whether or not a player is connected. After that, the game waits for one
 
 # A step on which the bots think takes longer than a tick, so a message sent the moment its step is done would
 # arrive unevenly. Each message is held instead until a fixed delay after its tick, and a thread sends it then.
@@ -120,6 +122,7 @@ def main():
     mover_ids = torch.tensor([i for i in range(len(sim.orbs)) if i not in star_set], dtype=torch.long)
     sent_stars = None
     state: dict = {} # the world at the step the bots last began to think, until what they made of it is known
+    paused = False # whether the game is waiting for a player
     while True:
         while not inbox.empty():
             message = inbox.get()
@@ -139,6 +142,15 @@ def main():
                     for name, changed in (('join', joined), ('leave', was_piloted & ~piloted)):
                         for agent in changed.nonzero().flatten().tolist():
                             record({"type": "event", "step": sim.step_count, "event": name, "agent": agent})
+        waiting = sim.step_count * time_step >= unattended_time and not bool(piloted.any()) # no player is connected
+        if waiting != paused:
+            paused = waiting
+            record({"type": "event", "step": sim.step_count, "event": "pause" if paused else "resume"})
+            log(f"{'paused, waiting for a player' if paused else 'resumed'} at step {sim.step_count}")
+        if paused: # nothing is played and nothing is sent
+            time.sleep(time_step)
+            next_tick = time.perf_counter() # so the game resumes at its own pace, with no steps to catch up
+            continue
         sim.pilot[0,:] = torch.where(piloted, player_actions, -1)
         send_time = next_tick + send_delay # when this step's messages go out
         step_count = sim.step_count # the step about to be taken
