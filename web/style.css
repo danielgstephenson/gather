@@ -9,6 +9,72 @@ body {
   margin: 0;
   overflow: hidden;
 }
+#menu {
+  display: flex;
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: center;
+  overflow-y: auto;
+  background-color: black;
+  color: hsl(0, 0%, 70%);
+  font-family: 'Lekton-Bold';
+  font-size: 10vmin;
+  text-align: center;
+  user-select: none;
+}
+#menuTitle {
+  width: 100vmin;
+  color: hsl(199, 100%, 45%);
+  font-size: 13vmin;
+  line-height: 1;
+  padding-top: 5vmin;
+  padding-bottom: 1vmin;
+}
+.menuButton {
+  border: 2vmin solid;
+  border-radius: 9vmin;
+  padding-left: 5vmin;
+  padding-right: 5vmin;
+  padding-top: 0vmin;
+  padding-bottom: 0vmin;
+  margin: 1vmin;
+  cursor: pointer;
+}
+#menuNote {
+  min-height: 5vmin;
+  width: 90vmin;
+  color: hsl(45, 100%, 50%);
+  font-size: 3vmin;
+}
+#menuText {
+  width: 90vw;
+  font-size: 3vmin;
+  line-height: 1.2;
+}
+#menuText p {
+  margin: 1.5vmin 0;
+}
+#pauseButton {
+  position: absolute;
+  top: 1vmin;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+  width: 17vmin;
+  height: 9vmin;
+  line-height: 9vmin;
+  border-radius: 10%;
+  background: hsl(0 0% 100% / 10%);
+  color: hsl(0 0% 100% / 40%);
+  font-family: 'Lekton-Bold';
+  font-size: 6vmin;
+  text-align: center;
+  user-select: none;
+  cursor: pointer;
+}
 #app {
   position: absolute;
   display: flex;
