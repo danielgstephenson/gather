@@ -23,7 +23,7 @@ def log(*args):
 # A machine that wants others gives them in a file named local.py beside this one, which git does not track.
 # Each line of it sets one of these names, for example: write_log = True
 write_log = False # whether game.log is written. When it is off, the file is left as it was
-write_timing = True # whether a line of timings is printed every timing_interval seconds of game
+write_timing = False # whether a line of timings is printed every timing_interval seconds of game
 think_apart = True # whether the bots think in a thread of their own while the physics goes on, or within the step
 compile_physics = True # whether the physics is compiled as the game starts, which makes every step much cheaper
 compile_thinking = True # whether the bots' thinking is compiled as well, which makes every thought much cheaper
