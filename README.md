@@ -6,7 +6,7 @@ A multiplayer browser game whose other players are learned bots with memory.
 
 ![The whole world in observer mode](docs/world.png)
 
-You steer a harvester with a blade on a spring. Stars charge slowly, and a harvester that touches a full star collects it. Attackers with larger blades hunt harvesters. The world holds 15 harvesters and 15 attackers. A person can take the place of any harvester, and a bot steers every agent that no person does.
+You steer a harvester with a blade on a spring. Stars charge slowly, and a harvester that touches a full star collects it. Attackers hunt harvesters. Attackers are larger than harvesters and have larger blades. The world holds 15 harvesters and 15 attackers. A person can take the place of any harvester. Bots steer all the rest.
 
 ## The bots
 
