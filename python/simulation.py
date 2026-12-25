@@ -192,9 +192,10 @@ def advance(sim: Simulation) -> tuple[Tensor, Tensor]:
 
 def step(sim: Simulation):
     observation = sim.observation
-    place = sim.step_count % choice_stride # where this step is in the cycle
+    place = sim.step_count % choice_stride # where this step is in the tick cycle
+    if place == choice_stride // 2: # halfway between two thoughts, when the step has the least else to do
+        sim.spawn = get_spawn(sim) # where each agent respawns if it is killed in the cycle of steps that follows
     if place == 0: # the bots begin to think
-        sim.spawn = get_spawn(sim) # where each agent respawns if it is killed before the bots next think
         models = (sim.harvester_model, sim.attacker_model)
         sim.thought = sim.worker.submit(ponder, models, gather(sim)) if sim.worker else ponder(models, gather(sim))
     if place == think_delay: # what they thought takes effect, for the bots that get to choose
