@@ -8,8 +8,6 @@ A multiplayer browser game whose other players are learned bots with memory.
 
 You steer a harvester with a blade on a spring. Stars charge slowly, and a harvester that touches a full one collects it. Attackers hunt harvesters with larger blades. The world holds 15 harvesters and 15 attackers. A person can take the place of any harvester, and a bot steers every agent that no person does.
 
-The game is the test bed. The purpose is the bots: how to build agents that remember, and how to train them from nothing against opponents whose interests conflict with their own.
-
 ## The bots
 
 Each kind of agent has one small model of about 93,000 parameters. Four things about it are unusual.
