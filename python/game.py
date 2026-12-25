@@ -68,17 +68,37 @@ class Timing:
         self.thoughts: list[float] = [] # seconds each thought took
         self.late = 0
         self.wait = 0.0 # seconds
-    def add_step(self, began: float, tick: float):
-        self.steps.append(time.perf_counter() - began)
+        self.slowest: tuple[float, int, list[float]] = (0.0, 0, []) # the longest step, its place, and its parts
+        self.slow_places = [0] * choice_stride # for each place in the cycle, the steps that took longer than a tick
+    # add_step keeps the time of a step that has just been played.
+    #   began: when its work started.  tick: when it was due.  place: where it is in the cycle of choice_stride steps
+    #   waited: seconds spent waiting for a late thought.  entered, left: when step(sim) was called, and returned
+    def add_step(self, began: float, tick: float, place: int, waited: float, entered: float, left: float):
+        ended = time.perf_counter()
+        self.steps.append(ended - began)
         self.behind = max(self.behind, began - tick)
+        if ended - began > time_step:
+            self.slow_places[place] += 1
+        if ended - began > self.slowest[0]: # its parts: before the step, waiting, in the step, and after it
+            self.slowest = (ended - began, place, [entered - began - waited, waited, left - entered, ended - left])
     def watch(self, thought: Future, began: float): # a thought that has just begun. Its time is kept when it is done
         thought.add_done_callback(lambda _: self.thoughts.append(time.perf_counter() - began))
-    def await_thought(self, thought: Future): # a thought whose choices are due
+    def await_thought(self, thought: Future) -> float: # a thought whose choices are due. Gives the seconds waited
         began = time.perf_counter()
-        if not thought.done():
-            self.late += 1
-            thought.result() # the step would wait here itself
-            self.wait = max(self.wait, time.perf_counter() - began)
+        if thought.done():
+            return 0.0
+        self.late += 1
+        thought.result() # the step would wait here itself
+        waited = time.perf_counter() - began
+        self.wait = max(self.wait, waited)
+        return waited
+    def slow_line(self) -> str: # where the time of the longest step went, and where in the cycle the slow steps fall
+        _, place, parts = self.slowest
+        before, waited, inside, after = (f"{1000 * part:.1f}" for part in parts)
+        slowest = f"place {place} of the cycle, {before} ms before the step, {waited} waiting for the thought"
+        slowest += f", {inside} in the step, {after} after"
+        places = ", ".join(f"{place}: {count}" for place, count in enumerate(self.slow_places) if count)
+        return f"slowest step: {slowest} | steps over {1000 * time_step:.0f} ms, by place: {places or 'none'}"
     def line(self) -> str:
         mean = lambda values: 1000 * sum(values) / max(1, len(values))
         steps = f"{len(self.steps)} steps, mean {mean(self.steps):.1f} ms, longest {1000 * max(self.steps):.1f}"
@@ -272,9 +292,12 @@ def main():
                 "piloted": piloted.nonzero().flatten().tolist(), # the agents a player is steering
                 "grace": (sim.grace[0] > 0).nonzero().flatten().tolist(), # the agents in their grace period
             }
+        waited = 0.0 # seconds spent waiting for a late thought, which only the timing measures
         if write_timing and step_count % choice_stride == think_delay and isinstance(sim.thought, Future):
-            timing.await_thought(sim.thought)
+            waited = timing.await_thought(sim.thought)
+        entered = time.perf_counter()
         step(sim)
+        left = time.perf_counter()
         if write_timing and thinking and isinstance(sim.thought, Future):
             timing.watch(sim.thought, began)
         if step_count % choice_stride == think_delay and write_log: # what the bots made of it has just taken effect
@@ -302,9 +325,11 @@ def main():
         update = {"type": "state", "step": sim.step_count, "positions": positions, "charges": charges, "scores": scores}
         outbox.put((send_time, update)) # the step says when the state was, so the client can place it in time
         if write_timing:
-            timing.add_step(began, next_tick) # next_tick is still the tick of the step just played
+            # next_tick is still the tick of the step just played
+            timing.add_step(began, next_tick, step_count % choice_stride, waited, entered, left)
             if sim.step_count % round(timing_interval / time_step) == 0:
                 log(timing.line())
+                log(timing.slow_line())
                 timing.clear()
         now = time.perf_counter()
         next_tick = max(next_tick + time_step, now - 0.25)
