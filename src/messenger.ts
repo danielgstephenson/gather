@@ -43,7 +43,8 @@ export class Messenger {
     this.app.use(express.static(publicDir, { index: false }))
     this.sim = new Simulation()
     this.sim.onInit = (message: InitMessage) => {
-      this.harvesterIds = range(message.orbs.length).filter(i => message.orbs[i].goal === 'harvest')
+      const isHarvester = (i: number): boolean => message.orbs[i].role === 'agent' && message.orbs[i].goal === 'harvest'
+      this.harvesterIds = range(message.orbs.length).filter(isHarvester)
       this.io.emit('init', message)
       this.token = `${Math.random()}`
       this.io.emit('token', this.token)
