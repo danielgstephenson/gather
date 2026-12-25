@@ -1,8 +1,9 @@
 {
   "name": "gather",
   "version": "1.0.0",
-  "description": "",
-  "author": "",
+  "description": "A multiplayer browser game whose other players are learned bots with memory.",
+  "author": "Daniel Stephenson",
+  "license": "MIT",
   "type": "module",
   "main": "index.js",
   "scripts": {
