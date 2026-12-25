@@ -35,7 +35,7 @@ unattended_time = 600 # seconds of game played whether or not a player is connec
 send_delay = 0.0 # seconds from a step's tick to its messages being sent
 outbox: queue.Queue = queue.Queue() # (when to send, message), in the order they are to be sent
 
-think_apart = False # whether the bots think in a thread of their own while the physics goes on, or within the step
+think_apart = True # whether the bots think in a thread of their own while the physics goes on, or within the step
 write_timing = True # whether a line of timings is printed every timing_interval seconds of game
 timing_interval = 10 # seconds of game between those lines
 
