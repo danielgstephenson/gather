@@ -70,6 +70,7 @@ class Timing:
         self.wait = 0.0 # seconds
         self.slowest: tuple[float, int, list[float]] = (0.0, 0, []) # the longest step, its place, and its parts
         self.slow_places = [0] * choice_stride # for each place in the cycle, the steps that took longer than a tick
+        self.slower_places = [0] * choice_stride # the same for the steps that took longer than two ticks
     # add_step keeps the time of a step that has just been played.
     #   began: when its work started.  tick: when it was due.  place: where it is in the cycle of choice_stride steps
     #   waited: seconds spent waiting for a late thought.  entered, left: when step(sim) was called, and returned
@@ -79,6 +80,8 @@ class Timing:
         self.behind = max(self.behind, began - tick)
         if ended - began > time_step:
             self.slow_places[place] += 1
+        if ended - began > 2 * time_step:
+            self.slower_places[place] += 1
         if ended - began > self.slowest[0]: # its parts: before the step, waiting, in the step, and after it
             self.slowest = (ended - began, place, [entered - began - waited, waited, left - entered, ended - left])
     def watch(self, thought: Future, began: float): # a thought that has just begun. Its time is kept when it is done
@@ -97,8 +100,11 @@ class Timing:
         before, waited, inside, after = (f"{1000 * part:.1f}" for part in parts)
         slowest = f"place {place} of the cycle, {before} ms before the step, {waited} waiting for the thought"
         slowest += f", {inside} in the step, {after} after"
-        places = ", ".join(f"{place}: {count}" for place, count in enumerate(self.slow_places) if count)
-        return f"slowest step: {slowest} | steps over {1000 * time_step:.0f} ms, by place: {places or 'none'}"
+        def by_place(counts: list[int]) -> str: # the places that have any, each with its count
+            return ", ".join(f"{place}: {count}" for place, count in enumerate(counts) if count) or "none"
+        slow = f"steps over {1000 * time_step:.0f} ms, by place: {by_place(self.slow_places)}"
+        slower = f"over {2000 * time_step:.0f} ms: {by_place(self.slower_places)}"
+        return f"slowest step: {slowest} | {slow} | {slower}"
     def line(self) -> str:
         mean = lambda values: 1000 * sum(values) / max(1, len(values))
         steps = f"{len(self.steps)} steps, mean {mean(self.steps):.1f} ms, longest {1000 * max(self.steps):.1f}"
