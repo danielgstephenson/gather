@@ -32,8 +32,9 @@ export class Simulation {
     process.on('exit', () => this.child.kill())
   }
 
-  sendActions(actions: Record<number, number>): void {
-    this.child.stdin.write(JSON.stringify({ type: 'actions', actions }) + '\n')
+  // sendActions gives the game the action of every piloted agent, and says whether anyone is observing
+  sendActions(actions: Record<number, number>, watched: boolean): void {
+    this.child.stdin.write(JSON.stringify({ type: 'actions', actions, watched }) + '\n')
   }
 
   private receive(line: string): void {

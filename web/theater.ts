@@ -33,7 +33,9 @@ export class Theater extends Container {
   orbs: Orb[] = []
   movers: Orb[] = []
   links: [number, number][] = []
-  id: number | null = null
+  id: number | null = null // the harvester this visitor steers, or null for an observer
+  blue: number[] = [] // the agents drawn in blue: the visitor's own when playing, every piloted one when observing
+  worldRadius = 0
   timeline = new Timeline()
   camera = {
     position: [0, 0],
@@ -72,6 +74,7 @@ export class Theater extends Container {
     }
     this.orbs = []
     this.links = []
+    this.worldRadius = message.world_radius
     this.boundary.clear().circle(0, 0, message.world_radius).fill('black')
     message.orbs.forEach((orbInfo, i) => {
       const orb = unused[orbInfo.role].shift()
@@ -122,21 +125,41 @@ export class Theater extends Container {
     return before
   }
 
-  setId(id: number): void {
+  // setId says which harvester this visitor steers, which the camera then follows, or null for an observer
+  setId(id: number | null): void {
     this.id = id
+    console.log('id', id)
+  }
+
+  // setBlue draws these agents in blue, with their blades and springs, and every other orb in its own colour
+  setBlue(ids: number[]): void {
+    this.blue = ids
     this.orbs.forEach(orb => orb.setColor(orb.color))
     this.links.forEach((link, k) => {
       const agent = this.orbs[link[0]]
       const blade = this.orbs[link[1]]
       const spring = this.springs[k]
       spring.setColor(blade.color)
-      if (link[0] === id) {
+      if (ids.includes(link[0])) {
         agent.setColor(selfColor)
         blade.setColor(selfBladeColor)
         spring.setColor(selfBladeColor)
       }
     })
-    console.log('id', id)
+  }
+
+  // getFitZoom gives the zoom at which the whole world just fits the screen
+  getFitZoom(): number {
+    return this.worldRadius > 0 ? 10 * Math.log(400 / this.worldRadius) : 0 // layout shows 800 units at zoom 0
+  }
+
+  // pan moves an observer's camera in this direction for this many seconds, and keeps it inside the world.
+  // The camera crosses the screen in the same time at every zoom, so it moves faster over the world when zoomed out.
+  pan(dir: number[], seconds: number): void {
+    const speed = 600 * Math.exp(-0.1 * this.camera.zoom) // world units a second
+    const [x, y] = [this.camera.position[0] + speed * seconds * dir[0], this.camera.position[1] + speed * seconds * dir[1]]
+    const shrink = Math.min(1, this.worldRadius / Math.max(1e-9, Math.hypot(x, y)))
+    this.camera.position = [shrink * x, shrink * y]
   }
 
   layout(): void {

@@ -73,6 +73,8 @@ export class Input {
   mousePosition: number[] = [0, 0]
   mouseButtons = new Map<number, boolean>()
   followMouse = false
+  pinch: number | null = null // the distance between two fingers when they were last seen, or null with fewer than two
+  pinched = false // whether two fingers have touched since all were last lifted. Until they are, no touch steers
   maxZoom = 20
   minZoom = -30 // -8
   zoom = 0
@@ -83,9 +85,10 @@ export class Input {
     window.addEventListener('mousemove', (event: MouseEvent) => this.onmousemove(event))
     window.addEventListener('mousedown', (event: MouseEvent) => this.onmousedown(event))
     window.addEventListener('mouseup', (event: MouseEvent) => this.onmouseup(event))
-    this.theaterDiv.addEventListener('touchmove', (event: TouchEvent) => this.ontouchmove(event))
-    this.theaterDiv.addEventListener('touchstart', (event: TouchEvent) => this.ontouchstart(event))
+    this.theaterDiv.addEventListener('touchmove', (event: TouchEvent) => this.ontouchmove(event), { passive: false })
+    this.theaterDiv.addEventListener('touchstart', (event: TouchEvent) => this.ontouchstart(event), { passive: false })
     this.theaterDiv.addEventListener('touchend', (event: TouchEvent) => this.ontouchend(event))
+    this.theaterDiv.addEventListener('touchcancel', (event: TouchEvent) => this.ontouchend(event))
     window.addEventListener('contextmenu', event => event.preventDefault())
   }
 
@@ -115,17 +118,39 @@ export class Input {
     this.followMouse = !this.followMouse
   }
 
+  // One finger steers toward where it is. Two fingers zoom: the view grows as they part and shrinks as they close.
+  // Once two have touched, no finger steers until all are lifted, so that ending a pinch does not send the player off.
+  ontouch(event: TouchEvent): void {
+    event.preventDefault() // the page itself is neither scrolled nor zoomed
+    const touches = event.touches
+    if (touches.length === 0) this.pinched = false
+    if (touches.length >= 2) {
+      const spread = Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY)
+      if (this.pinch != null && this.pinch > 0 && spread > 0) {
+        const change = 10 * Math.log(spread / this.pinch) // the view's scale is exp(0.1 * zoom), so it follows the fingers
+        this.zoom = clamp(this.minZoom, this.maxZoom, this.zoom + change)
+        this.onZoom()
+      }
+      this.pinch = spread
+      this.pinched = true
+    } else {
+      this.pinch = null
+    }
+    const steering = touches.length === 1 && !this.pinched
+    this.mouseButtons.set(0, steering)
+    if (steering) this.setMousePosition(touches[0].clientX, touches[0].clientY)
+  }
+
   ontouchmove(event: TouchEvent): void {
-    this.setMousePosition(event.touches[0].clientX, event.touches[0].clientY)
+    this.ontouch(event)
   }
 
   ontouchstart(event: TouchEvent): void {
-    this.mouseButtons.set(0, true)
-    this.setMousePosition(event.touches[0].clientX, event.touches[0].clientY)
+    this.ontouch(event)
   }
 
-  ontouchend(_: TouchEvent): void {
-    this.mouseButtons.set(0, false)
+  ontouchend(event: TouchEvent): void {
+    this.ontouch(event)
   }
 
   isMouseButtonDown(button: number): boolean {

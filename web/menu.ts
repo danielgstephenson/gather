@@ -1,17 +1,24 @@
 import { InputDevice } from 'pixijs-input-devices'
 
-// The menu covers the game. It is what a visitor sees first, and what a player sees while paused.
+export type Mode = 'menu' | 'play' | 'observe' // what a visitor is doing: neither, steering a harvester, or watching
+
+// The menu covers the game. It is what a visitor sees first, and what a player or an observer sees while paused.
+// It has two buttons. The first goes on with what the visitor was doing, or plays if they were doing nothing.
+// The second changes to the other of playing and observing.
 export class Menu {
   div = document.getElementById('menu') as HTMLDivElement
   note = document.getElementById('menuNote') as HTMLDivElement
   buttons: MenuButton[] = []
-  playButton: MenuButton
+  firstButton: MenuButton
+  secondButton: MenuButton
   onPlay = () => {} // the visitor asks for a harvester
-  onContinue = () => {} // a paused player goes back to the game
-  paused = false // whether the menu was opened by a player who still has a harvester
+  onObserve = () => {} // the visitor asks to watch
+  onContinue = () => {} // a paused player or observer goes back to the game
+  mode: Mode = 'menu' // what the visitor was doing when the menu opened
 
   constructor() {
-    this.playButton = new MenuButton(this, 'playButton', () => (this.paused ? this.onContinue() : this.onPlay()))
+    this.firstButton = new MenuButton(this, 'playButton', () => (this.mode === 'menu' ? this.onPlay() : this.onContinue()))
+    this.secondButton = new MenuButton(this, 'observeButton', () => (this.mode === 'observe' ? this.onPlay() : this.onObserve()))
     InputDevice.onBindDown('South', () => this.step(1))
     InputDevice.onBindDown('North', () => this.step(-1))
     InputDevice.onBindDown('Select', () => this.select())
@@ -21,10 +28,12 @@ export class Menu {
     return this.div.style.display !== 'none'
   }
 
-  // show opens the menu: with Continue for a player who has paused, and with Play for anyone else
-  show(paused: boolean, note = ''): void {
-    this.paused = paused
-    this.playButton.div.textContent = paused ? 'Continue' : 'Play'
+  // show opens the menu for a visitor who was doing this
+  show(mode: Mode, note = ''): void {
+    this.mode = mode
+    this.firstButton.div.textContent = mode === 'menu' ? 'PLAY' : 'CONTINUE'
+    this.secondButton.div.textContent = mode === 'observe' ? 'PLAY' : 'OBSERVE'
+    this.buttons.forEach(button => button.dim())
     this.note.textContent = note
     this.div.style.display = 'flex'
   }

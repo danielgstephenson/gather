@@ -41,21 +41,41 @@ body {
   padding-top: 0vmin;
   padding-bottom: 0vmin;
   margin: 1vmin;
+  line-height: 1.3; /* set here, since the height a browser gives a line by itself differs from system to system */
   cursor: pointer;
+}
+@supports (text-box: trim-both cap alphabetic) {
+  /* A line of text keeps room under it for the tails of letters such as g and y, which capitals do not use, so
+     capitals sit high in their line. Here the line is cut down to the capitals alone, and the room above and
+     below them is then padding, the same on both sides. */
+  .menuButton {
+    text-box: trim-both cap alphabetic;
+    padding-top: 0.28em;
+    padding-bottom: 0.28em;
+  }
 }
 #menuNote {
   min-height: 5vmin;
   width: 90vmin;
   color: hsl(45, 100%, 50%);
   font-size: 3vmin;
+  line-height: 1.2;
 }
 #menuText {
-  width: 90vw;
+  width: 98vw;
   font-size: 3vmin;
   line-height: 1.2;
 }
 #menuText p {
-  margin: 1.5vmin 0;
+  margin: 1vmin 0;
+}
+#observeButton {
+  border-width: 1vmin;
+  border-radius: 5vmin;
+  padding-left: 3vmin;
+  padding-right: 3vmin;
+  margin-top: 2vmin;
+  font-size: 5vmin;
 }
 #pauseButton {
   position: absolute;
@@ -75,6 +95,19 @@ body {
   user-select: none;
   cursor: pointer;
 }
+#modeLabel {
+  position: absolute;
+  top: 11vmin;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+  color: hsl(0 0% 100% / 40%);
+  font-family: 'Lekton-Bold';
+  font-size: 4vmin;
+  white-space: nowrap;
+  user-select: none;
+  pointer-events: none;
+}
 #app {
   position: absolute;
   display: flex;
@@ -89,6 +122,7 @@ body {
   width: 100vw;
   height: 100vmin;
   background-color: hsla(0 0% 0% / 0);
+  touch-action: none; /* a pinch zooms the game, and not the page */
 }
 @media (orientation: landscape) {
   #joystick {

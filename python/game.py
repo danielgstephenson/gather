@@ -252,6 +252,7 @@ def main():
     sent_stars = None
     state: dict = {} # the world at the step the bots last began to think, until what they made of it is known
     paused = False # whether the game is waiting for a player
+    watched = False # whether anyone is observing the game, as the last message of actions said
     timing = Timing()
     while True:
         while not inbox.empty():
@@ -260,6 +261,7 @@ def main():
             if kind == "quit":
                 return
             if kind == "actions":
+                watched = message.get("watched") is True # whether anyone is observing the game
                 parsed = parse_actions(message.get("actions"), slot_of)
                 if parsed is not None:
                     was_piloted = piloted.clone()
@@ -272,7 +274,8 @@ def main():
                     for name, changed in (('join', joined), ('leave', was_piloted & ~piloted)):
                         for agent in changed.nonzero().flatten().tolist():
                             record({"type": "event", "step": sim.step_count, "event": name, "agent": agent})
-        waiting = sim.step_count * time_step >= unattended_time and not bool(piloted.any()) # no player is connected
+        attended = bool(piloted.any()) or watched # someone is playing or observing
+        waiting = sim.step_count * time_step >= unattended_time and not attended
         if waiting != paused:
             paused = waiting
             record({"type": "event", "step": sim.step_count, "event": "pause" if paused else "resume"})

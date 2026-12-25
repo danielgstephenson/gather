@@ -6,12 +6,12 @@ import { Input } from './input.js'
 import { InputDevice } from 'pixijs-input-devices'
 import { dirToAction, getMagnitude, normalize } from '../shared/math.js'
 import { Hud } from './hud.js'
-import { Menu } from './menu.js'
+import { Menu, type Mode } from './menu.js'
 
 const refusals: Record<string, string> = {
-  full: 'Every harvester is taken. Please try again soon.',
   starting: 'The game is starting up. Please try again in a minute.',
 }
+const activeInterval = 2000 // milliseconds between the signs of life an observer sends while moving the view
 
 export class Client {
   input = new Input()
@@ -21,7 +21,10 @@ export class Client {
   token = ''
   theater: Theater
   menu = new Menu()
-  playing = false // whether this visitor has a harvester
+  mode: Mode = 'menu' // whether this visitor is at the menu, has a harvester, or is observing
+  piloted: number[] = [] // the harvesters that players steer, as the server last gave them
+  zooms = { play: 0, observe: 0 } // the zoom last used in each mode, which it comes back to
+  lastActive = 0 // when a sign of life was last sent, in milliseconds
   action = 0
 
   constructor(app: Application) {
@@ -35,6 +38,7 @@ export class Client {
     this.socket.on('init', (message: InitMessage) => {
       this.theater.build(message)
       this.hud.build()
+      this.zooms = { play: 0, observe: this.theater.getFitZoom() } // an observer begins with the whole world in view
     })
     this.socket.on('stars', (message: StarsMessage) => {
       this.theater.placeStars(message.positions)
@@ -43,14 +47,24 @@ export class Client {
       this.theater.receive(state)
     })
     this.socket.on('id', (id: number) => {
-      this.theater.timeline.clear() // the states kept from an earlier game are of no use to this one
-      this.theater.setId(id)
-      this.playing = true
-      this.menu.hide()
+      this.enter('play', id)
+      this.theater.setBlue([id])
+      this.hud.setLabel('')
     })
-    this.socket.on('refused', (reason: string) => this.menu.show(false, refusals[reason] ?? ''))
+    this.socket.on('observing', (full: boolean) => {
+      if (this.mode !== 'observe') this.theater.camera.position = [0, 0] // from the centre, unless already observing
+      this.enter('observe', null)
+      this.theater.setBlue(this.piloted)
+      this.hud.setLabel(full ? 'Every harvester is taken. Observing' : 'Observing')
+    })
+    this.socket.on('piloted', (ids: number[]) => {
+      this.piloted = ids
+      if (this.mode === 'observe') this.theater.setBlue(ids)
+    })
+    this.socket.on('refused', (reason: string) => this.menu.show('menu', refusals[reason] ?? ''))
     this.socket.on('idle', () => this.leave('You were returned to the menu after a minute inactive.'))
     this.menu.onPlay = () => this.socket.emit('play')
+    this.menu.onObserve = () => this.socket.emit('observe')
     this.menu.onContinue = () => {
       this.socket.emit('active') // coming back from the menu counts as a sign of life
       this.menu.hide()
@@ -70,6 +84,7 @@ export class Client {
     this.input.onZoom = () => {
       this.theater.camera.zoom = this.input.zoom
       this.theater.layout()
+      this.showLife() // zooming is a sign of life
     }
     this.app.ticker.add(() => {
       const state = this.theater.draw() // at every refresh of the screen, whether or not a state has just arrived
@@ -78,17 +93,37 @@ export class Client {
     setInterval(() => this.act(), 10)
   }
 
-  // pause opens the menu over the game, or closes it again. The player keeps the harvester, which stands still
-  pause(): void {
-    if (!this.playing) return
-    if (this.menu.visible) this.menu.onContinue()
-    else this.menu.show(true)
+  // enter begins playing or observing: with this harvester, or with none. Each mode comes back to its own zoom
+  enter(mode: 'play' | 'observe', id: number | null): void {
+    if (this.mode !== 'menu') this.zooms[this.mode] = this.input.zoom
+    if (this.mode !== mode) this.theater.timeline.clear() // states kept from before are of no use now
+    this.mode = mode
+    this.theater.setId(id)
+    this.input.zoom = this.zooms[mode]
+    this.input.onZoom()
+    this.menu.hide()
   }
 
-  // leave puts a visitor who has no harvester, or no longer has one, back at the menu
+  // pause opens the menu over the game, or closes it again. A player keeps the harvester, which stands still
+  pause(): void {
+    if (this.mode === 'menu') return
+    if (this.menu.visible) this.menu.onContinue()
+    else this.menu.show(this.mode)
+  }
+
+  // leave puts a visitor who is neither playing nor observing, or no longer is, back at the menu
   leave(note = ''): void {
-    this.playing = false
-    this.menu.show(false, note)
+    if (this.mode !== 'menu') this.zooms[this.mode] = this.input.zoom
+    this.mode = 'menu'
+    this.menu.show('menu', note)
+  }
+
+  // showLife tells the server that an observer is still there. A player's changes of direction say as much
+  showLife(): void {
+    const now = performance.now()
+    if (this.mode !== 'observe' || now - this.lastActive < activeInterval) return
+    this.lastActive = now
+    this.socket.emit('active')
   }
 
   act(): void {
@@ -111,7 +146,12 @@ export class Client {
     let dir = normalize([x, y])
     if (this.input.mouseButtons.get(0)) dir = normalize(this.input.mousePosition)
     if (getMagnitude(this.input.joystick.value) > 0.2) dir = this.input.joystick.value
-    const action = this.menu.visible ? 0 : dirToAction(dir) // nothing is steered from the menu
+    const steering = !this.menu.visible && getMagnitude(dir) > 0 // nothing is steered from the menu
+    if (this.mode === 'observe' && steering) {
+      this.theater.pan(dir, 0.01) // an observer steers the view
+      this.showLife()
+    }
+    const action = this.mode === 'play' && steering ? dirToAction(dir) : 0
     if (action !== this.action) {
       this.action = action
       this.socket.emit('action', this.action)
