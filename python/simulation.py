@@ -171,10 +171,11 @@ def settle(sim: Simulation) -> Tensor:
         remember(sim, token1, token2, kind, began) # as the memories would be had the thinking taken no time
     return choice
 
-# advance moves the world on by one step, and says which agents were killed and by what.
+# advance moves the world on by one step. It says which agents were killed and by what, and gives each its reward.
 # It is all the physics and nothing else, in one piece, so that it can be compiled as a whole.
-# Output: (worlds, agents, 2)
-def advance(sim: Simulation) -> Tensor:
+# Output: (worlds, agents, 2), (worlds, agents)
+def advance(sim: Simulation) -> tuple[Tensor, Tensor]:
+    score = sim.score.clone() # (worlds, agents), before the step
     push(sim)
     sim.measure()
     collide(sim)
@@ -186,11 +187,11 @@ def advance(sim: Simulation) -> Tensor:
     sim.force.zero_()
     sim.kick.zero_()
     sim.shift.zero_()
-    return cause
+    reward = reward_scale * ((sim.score - score) / time_step - distance_penalty * get_penalty(sim)) # (worlds, agents)
+    return cause, reward
 
 def step(sim: Simulation):
     observation = sim.observation
-    score = sim.score.clone() # (worlds, agents), before the step
     place = sim.step_count % choice_stride # where this step is in the cycle
     if place == 0: # the bots begin to think
         sim.spawn = get_spawn(sim) # where each agent respawns if it is killed before the bots next think
@@ -199,9 +200,8 @@ def step(sim: Simulation):
     if place == think_delay: # what they thought takes effect, for the bots that get to choose
         opportunity = choose(sim, settle(sim)) # (worlds, agents)
         sim.opportunities[:, :, sim.cursor - think_delay] = opportunity # kept with the step the thinking began at
-    cause = sim.advance(sim) # (worlds, agents, 2)
+    cause, reward = sim.advance(sim) # (worlds, agents, 2) and (worlds, agents)
     sim.step_count += 1
     if sim.step_count % choice_stride == 0: # the bots think on the next step, and only then is an observation used
         sim.observation = observe(sim)
-    reward = reward_scale * ((sim.score - score) / time_step - distance_penalty * get_penalty(sim)) # (worlds, agents)
     record(sim, observation, reward, cause)

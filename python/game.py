@@ -30,7 +30,7 @@ def record(entry: dict):
         game_log.write(json.dumps(entry, separators=(',', ':')) + "\n") # flushed at every line
 
 def rounded(values: torch.Tensor, digits: int = 1) -> list: # a tensor as nested lists of rounded numbers
-    return [rounded(row, digits) for row in values] if values.dim() > 1 else [round(x, digits) for x in values.tolist()]
+    return values.double().round(decimals=digits).tolist() # as doubles, so that each number is written out short
 
 def send(message: dict):
     sys.stdout.write(json.dumps(message) + "\n")
@@ -248,9 +248,8 @@ def main():
         if stars != sent_stars:
             outbox.put((send_time, { "type": "stars", "positions": stars }))
             sent_stars = stars
-        positions = [[round(x, 2), round(y, 2)] for x, y in sim.position[0, mover_ids].tolist()]
-        charges = [round(x, 3) for x in sim.charge[0].tolist()]
-        scores = [round(x, 2) for x in sim.score[0].tolist()]
+        positions = rounded(sim.position[0, mover_ids], 2) # of every orb but the stars
+        charges, scores = rounded(sim.charge[0], 3), rounded(sim.score[0], 2)
         update = {"type": "state", "step": sim.step_count, "positions": positions, "charges": charges, "scores": scores}
         outbox.put((send_time, update)) # the step says when the state was, so the client can place it in time
         if write_timing:
