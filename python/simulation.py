@@ -32,6 +32,7 @@ class Simulation:
         self.action_noise = action_noise # share of the bot's choices that are made at random
         self.hold_time = hold_time # the mean time an action stays in force (in seconds)
         self.worker: Executor | None = None # where the bots think. With none, they think within the step
+        self.advance = advance # what moves the world on by a step. The game may put a compiled copy here
         self.thought: Thought | Future[Thought] | None = None # what the bots last thought, or are still thinking
         self.build()
     def build(self):
@@ -170,6 +171,23 @@ def settle(sim: Simulation) -> Tensor:
         remember(sim, token1, token2, kind, began) # as the memories would be had the thinking taken no time
     return choice
 
+# advance moves the world on by one step, and says which agents were killed and by what.
+# It is all the physics and nothing else, in one piece, so that it can be compiled as a whole.
+# Output: (worlds, agents, 2)
+def advance(sim: Simulation) -> Tensor:
+    push(sim)
+    sim.measure()
+    collide(sim)
+    charge(sim)
+    pull(sim)
+    drift(sim)
+    integrate(sim)
+    cause = respawn(sim)
+    sim.force.zero_()
+    sim.kick.zero_()
+    sim.shift.zero_()
+    return cause
+
 def step(sim: Simulation):
     observation = sim.observation
     score = sim.score.clone() # (worlds, agents), before the step
@@ -181,17 +199,7 @@ def step(sim: Simulation):
     if place == think_delay: # what they thought takes effect, for the bots that get to choose
         opportunity = choose(sim, settle(sim)) # (worlds, agents)
         sim.opportunities[:, :, sim.cursor - think_delay] = opportunity # kept with the step the thinking began at
-    push(sim)
-    sim.measure()
-    collide(sim)
-    charge(sim)
-    pull(sim)
-    drift(sim)
-    integrate(sim)
-    cause = respawn(sim) # (worlds, agents, 2)
-    sim.force.zero_()
-    sim.kick.zero_()
-    sim.shift.zero_()
+    cause = sim.advance(sim) # (worlds, agents, 2)
     sim.step_count += 1
     if sim.step_count % choice_stride == 0: # the bots think on the next step, and only then is an observation used
         sim.observation = observe(sim)

@@ -2,17 +2,27 @@ import os
 os.environ.setdefault('GATHER_DEVICE', 'cpu')
 from orb import Agent
 from checkpoint import load_checkpoint
-import json, queue, sys, threading, time
+import copy, json, queue, shutil, sys, threading, time
 from concurrent.futures import Future, ThreadPoolExecutor
 import torch
 from config import *
-from simulation import Blade, Simulation, step
+from simulation import Blade, Simulation, advance, step
 from reset import reset
 
 def log(*args):
     print(*args, file=sys.stderr)
 
+# Settings that one machine may want different from another. The values here are the ones kept in git.
+# A machine that wants others gives them in a file named local.py beside this one, which git does not track.
+# Each line of it sets one of these names, for example: write_log = True
 write_log = False # whether game.log is written. When it is off, the file is left as it was
+write_timing = True # whether a line of timings is printed every timing_interval seconds of game
+think_apart = True # whether the bots think in a thread of their own while the physics goes on, or within the step
+compile_physics = True # whether the physics is compiled as the game starts, which makes every step much cheaper.
+# Compiling needs a C++ compiler. Where there is none, the physics runs as it always has, and a note says so.
+if os.path.exists(os.path.join(os.path.dirname(__file__), 'local.py')):
+    from local import * # type: ignore
+
 game_log = open(os.path.join(os.path.dirname(__file__), 'game.log'), 'w', buffering=1) if write_log else None
 
 def record(entry: dict):
@@ -35,9 +45,7 @@ unattended_time = 600 # seconds of game played whether or not a player is connec
 send_delay = 0.0 # seconds from a step's tick to its messages being sent
 outbox: queue.Queue = queue.Queue() # (when to send, message), in the order they are to be sent
 
-think_apart = True # whether the bots think in a thread of their own while the physics goes on, or within the step
-write_timing = True # whether a line of timings is printed every timing_interval seconds of game
-timing_interval = 10 # seconds of game between those lines
+timing_interval = 10 # seconds of game between the lines of timings
 
 # Timing keeps how long the steps and the bots' thoughts take, and makes a line of it, all in milliseconds:
 #   steps: how many were played, their mean and longest time, and the furthest that one began behind its tick
@@ -119,10 +127,21 @@ def parse_actions(values, slot_of: dict[int, int]) -> dict[int, int] | None:
         parsed[slot_of[int(key)]] = action
     return parsed
 
+torch.set_num_threads(1) # one world is too small for more to help. Set before compiling, which depends on it
 sim = Simulation(world_count=1)
+reset(sim, torch.ones(1, dtype=torch.bool))
+if compile_physics and any(shutil.which(name) for name in ('g++', 'c++', 'cl')):
+    log("compiling the physics, which can take a minute the first time")
+    try:
+        fast_advance = torch.compile(advance)
+        fast_advance(copy.deepcopy(sim)) # compiled now, on a copy of the world, so that the first step does not wait
+        sim.advance = fast_advance
+    except Exception as error: # the game is still played, with the physics as it always was
+        log(f"the physics could not be compiled, so it is not: {type(error).__name__}")
+elif compile_physics:
+    log("no C++ compiler was found, so the physics is not compiled")
 if think_apart:
     sim.worker = ThreadPoolExecutor(max_workers=1) # the bots think here while the physics goes on
-reset(sim, torch.ones(1, dtype=torch.bool))
 sim.harvester_model.eval()
 sim.attacker_model.eval()
 # sim.action_noise = 0.0
@@ -135,7 +154,6 @@ for kind, model in (('harvester', sim.harvester_model), ('attacker', sim.attacke
     model_epoch[kind] = None if checkpoint is None else checkpoint['epoch']
 
 def main():
-    torch.set_num_threads(1)
     agent_count = len(sim.agents)
     slot_of = {agent.orb_index: slot for slot, agent in enumerate(sim.agents)}
     player_actions = torch.zeros(agent_count, dtype=torch.long)
