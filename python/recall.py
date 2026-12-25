@@ -5,7 +5,7 @@ from typing import NamedTuple
 import torch
 from torch import nn, Tensor
 from memory import Bag
-from equivariance import Bundle, Gate, Mix
+from equivariance import Bundle, Gate, Mix, get_pairs, put_pairs, times
 from config import *
 
 # A key is a bundle, and so is a query. A memory's score is the inner product of its key with the query.
@@ -32,8 +32,8 @@ def get_bumps(distance: Tensor) -> Tensor:
     return torch.exp(-0.5 * ((log_distance - bump_centers) / bump_step) ** 2)
 
 class Gap(NamedTuple): # what lies between the present and each memory, in place and in time
-    offset: Tensor # (batch, width), complex, to where each memory was made, in view radii
-    direction: Tensor # (batch, width), the direction of the offset, a unit complex number or zero
+    offset: Tensor # (batch, width, 2), a vector to where each memory was made, in view radii
+    direction: Tensor # (batch, width, 2), the direction of the offset, a unit vector or zero
     bumps: Tensor # (batch, width, bump_count), encodes how far away each memory was made
     slots: Tensor # (batch, width, 1), the time since each memory, measured in memory slots
 
@@ -57,7 +57,7 @@ class Recall(nn.Module): # attention over a bag of memories
         for mix in (self.query_vectors, self.out_vectors): # a query has no vectors of its own, so that part starts silent
             nn.init.zeros_(mix.weight)
     # get_query gives what each head asks for.
-    # Output: a bundle of (batch, heads, key_scalar_count) and (batch, heads, key_vector_count)
+    # Output: a bundle of (batch, heads, key_scalar_count) and (batch, heads, 2 * key_vector_count)
     def get_query(self, present: Bundle) -> Bundle:
         batch = present.scalars.shape[0]
         scalars = self.query_base_scalars + self.query_present_scalars(present.scalars).view(batch, self.heads, -1)
@@ -68,20 +68,18 @@ class Recall(nn.Module): # attention over a bag of memories
     def get_gap(self, memories: Bag, position: Tensor, time: Tensor) -> Gap:
         offset = memories.position - position[:, None, :] # (batch, width, 2), to where each memory was made, a vector
         distance = offset.norm(dim=-1, keepdim=True) # (batch, width, 1), a scalar
-        offset = torch.complex(offset[..., 0], offset[..., 1]) / view_radius # (batch, width), complex
-        direction = offset / offset.abs().clamp(min=1e-6) # (batch, width), a unit complex number, or zero
+        offset = offset / view_radius
+        direction = offset / (distance / view_radius).clamp(min=1e-6) # (batch, width, 2), a unit vector, or zero
         slots = (time[:, None, :] - memories.time).to(physics_dtype) / self.stride # (batch, width, 1), memories ago
         return Gap(offset, direction, get_bumps(distance), slots)
     # get_keys gives what each memory is matched by.
-    # Inputs: each memory's summary, (batch, width, scalar_count) and (batch, width, vector_count), and its gap
-    # Output: a bundle of (batch, width, key_scalar_count) and (batch, width, key_vector_count)
+    # Inputs: each memory's summary, (batch, width, scalar_count) and (batch, width, 2 * vector_count), and its gap
+    # Output: a bundle of (batch, width, key_scalar_count) and (batch, width, 2 * key_vector_count)
     def get_keys(self, summaries: Bundle, gap: Gap) -> Bundle:
-        waves = self.key_waves(summaries.scalars).unflatten(-1, (pair_count, 2)) # (batch, width, pair_count, 2)
-        waves = torch.complex(waves[..., 0], waves[..., 1]) # each pair read as one complex number
+        waves = self.key_waves(summaries.scalars) # (batch, width, wave_size), each pair read as one complex number
         angle = gap.slots * frequencies # (batch, width, pair_count), each wave's angle since the memory
-        waves = waves * torch.polar(torch.ones_like(angle), angle) # turned by time; a constant wave does not turn
-        waves = torch.view_as_real(waves).flatten(start_dim=-2) # (batch, width, wave_size)
-        toward = gap.direction[..., None] * self.offset_weight(gap.bumps) # (batch, width, key_vector_count)
+        waves = times(waves, put_pairs(angle.cos(), angle.sin())) # turned by time; a constant wave does not turn
+        toward = times(gap.direction, self.offset_weight(gap.bumps)) # (batch, width, 2 * key_vector_count)
         return Bundle(torch.cat([waves, gap.bumps], dim=-1), self.key_vectors(summaries.vectors) + toward)
     # get_weights gives how much each head draws on each memory.
     # Inputs: the query (batch, heads, ...), the keys (batch, width, ...), and hidden (batch, width)
@@ -89,25 +87,25 @@ class Recall(nn.Module): # attention over a bag of memories
     def get_weights(self, query: Bundle, keys: Bundle, hidden: Tensor) -> Tensor:
         width = hidden.shape[1]
         scores = keys.scalars @ query.scalars.transpose(1, 2) # (batch, width, heads), the inner product: the scalars
-        scores = scores + (keys.vectors.conj() @ query.vectors.transpose(1, 2)).real # and the vectors; turns cancel
+        scores = scores + keys.vectors @ query.vectors.transpose(1, 2) # and the vectors, part by part; turns cancel
         scores = scores.masked_fill(hidden[:, :, None], float('-inf')) # hidden memories get no weight
         blank = (query.scalars[..., :wave_size] @ self.blank)[:, None, :] # (batch, 1, heads), "no memory" is waves only
         weights = (torch.cat([scores, blank], dim=1) / wave_size ** 0.5).softmax(dim=1)[:, :width]
         return weights.transpose(1, 2)
     # pool gives each head's weighted sum of what the memories hold, with their ages and offsets, read into one bundle.
-    # Output: a bundle of (batch, scalar_count) and (batch, vector_count)
+    # Output: a bundle of (batch, scalar_count) and (batch, 2 * vector_count)
     def pool(self, summaries: Bundle, gap: Gap, weights: Tensor) -> Bundle:
         age = gap.slots / weights.shape[-1] # (batch, width, 1), 1 after a full bag
         scalars = weights @ torch.cat([summaries.scalars, age], dim=-1) # (batch, heads, scalar_count + 1)
-        vectors = torch.cat([summaries.vectors, gap.offset[..., None]], dim=-1) # (batch, width, vector_count + 1)
-        vectors = weights.to(vectors.dtype) @ vectors # (batch, heads, vector_count + 1), with real weights
+        vectors = torch.cat([summaries.vectors, gap.offset], dim=-1) # (batch, width, 2 * (vector_count + 1))
+        vectors = weights @ vectors # (batch, heads, 2 * (vector_count + 1)), with real weights
         return Bundle(self.out_scalars(scalars.flatten(start_dim=1)), self.out_vectors(vectors.flatten(start_dim=1)))
     # Inputs:
-    #   present: the present summary, from which the query is made: (batch, scalar_count) and (batch, vector_count)
+    #   present: the present summary, from which the query is made: (batch, scalar_count), (batch, 2 * vector_count)
     #   memories: a bag of memories, each a past summary tagged with where and when it was made, (batch, width, ...)
     #   position: (batch, 2), where the bot is at present. It is absolute, but only differences are used.
     #   time: (batch, 1), the present time. Only differences are used.
-    # Output: a bundle of (batch, scalar_count) and (batch, vector_count)
+    # Output: a bundle of (batch, scalar_count) and (batch, 2 * vector_count)
     def forward(self, present: Bundle, memories: Bag, position: Tensor, time: Tensor) -> Bundle:
         summaries = memories.summaries # what each memory holds, without its tags
         gap = self.get_gap(memories, position, time) # where and when each memory was made, relative to the present

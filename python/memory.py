@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from simulation import Simulation
 
 class Bag(NamedTuple): # a window of memories: summaries tagged with where and when they were made
-    summaries: Bundle # (batch, window_width, scalar_count) and (batch, window_width, vector_count)
+    summaries: Bundle # (batch, window_width, scalar_count) and (batch, window_width, 2 * vector_count)
     position: Tensor # (batch, window_width, 2), where the observer was, absolute; the model uses only differences
     time: Tensor # (batch, window_width, 1), when the observation was taken
     hidden: Tensor # (batch, window_width), true for a slot that holds nothing
@@ -20,7 +20,7 @@ class Ring: # the newest memories of every agent, one written every stride steps
     def __init__(self, world_count: int, scalar_count: int, vector_count: int, stride: int):
         shape = (world_count, agent_count, memory_size)
         self.stride = stride # simulation steps between memories
-        vectors = torch.zeros(*shape, vector_count, dtype=torch.cfloat)
+        vectors = torch.zeros(*shape, 2 * vector_count)
         self.summaries = Bundle(torch.zeros(*shape, scalar_count), vectors) # (worlds, agents, memory_size, ...)
         self.position = torch.zeros(*shape, 2)
         self.time = torch.zeros(*shape, 1, dtype=torch.long)
@@ -28,7 +28,7 @@ class Ring: # the newest memories of every agent, one written every stride steps
     def is_due(self, step_count: int) -> bool: # whether a memory is written at this step
         return step_count % self.stride == 0
     # Inputs, where others is the number of agents of one kind:
-    #   summary: a bundle of (worlds * others, scalar_count) and (worlds * others, vector_count), one for each of them
+    #   summary: a bundle of (worlds * others, scalar_count) and (worlds * others, 2 * vector_count), one for each of them
     #   position: (worlds, others, 2) and time: (worlds, others, 1), where and when the summary was made
     #   kind: (agents,), true for the agents the summaries belong to
     def write(self, step_count: int, summary: Bundle, position: Tensor, time: Tensor, kind: Tensor):

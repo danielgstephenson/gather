@@ -5,8 +5,15 @@ from checkpoint import load_checkpoint
 import copy, json, queue, shutil, sys, threading, time
 from concurrent.futures import Future, ThreadPoolExecutor
 import torch
+from torch import Tensor
+from torch.fx.experimental.proxy_tensor import make_fx
+from typing import Callable
+from bot import Bot
+from equivariance import Bundle
+from memory import Bag
+from observe import Archive
 from config import *
-from simulation import Blade, Simulation, advance, step
+from simulation import Blade, Insight, Simulation, advance, gather, step
 from reset import reset
 
 def log(*args):
@@ -18,8 +25,9 @@ def log(*args):
 write_log = False # whether game.log is written. When it is off, the file is left as it was
 write_timing = True # whether a line of timings is printed every timing_interval seconds of game
 think_apart = True # whether the bots think in a thread of their own while the physics goes on, or within the step
-compile_physics = True # whether the physics is compiled as the game starts, which makes every step much cheaper.
-# Compiling needs a C++ compiler. Where there is none, the physics runs as it always has, and a note says so.
+compile_physics = True # whether the physics is compiled as the game starts, which makes every step much cheaper
+compile_thinking = True # whether the bots' thinking is compiled as well, which makes every thought much cheaper
+# Compiling needs a C++ compiler. Where there is none, the game runs as it always has, and a note says so.
 if os.path.exists(os.path.join(os.path.dirname(__file__), 'local.py')):
     from local import * # type: ignore
 
@@ -130,18 +138,6 @@ def parse_actions(values, slot_of: dict[int, int]) -> dict[int, int] | None:
 torch.set_num_threads(1) # one world is too small for more to help. Set before compiling, which depends on it
 sim = Simulation(world_count=1)
 reset(sim, torch.ones(1, dtype=torch.bool))
-if compile_physics and any(shutil.which(name) for name in ('g++', 'c++', 'cl')):
-    log("compiling the physics, which can take a minute the first time")
-    try:
-        fast_advance = torch.compile(advance)
-        fast_advance(copy.deepcopy(sim)) # compiled now, on a copy of the world, so that the first step does not wait
-        sim.advance = fast_advance
-    except Exception as error: # the game is still played, with the physics as it always was
-        log(f"the physics could not be compiled, so it is not: {type(error).__name__}")
-elif compile_physics:
-    log("no C++ compiler was found, so the physics is not compiled")
-if think_apart:
-    sim.worker = ThreadPoolExecutor(max_workers=1) # the bots think here while the physics goes on
 sim.harvester_model.eval()
 sim.attacker_model.eval()
 # sim.action_noise = 0.0
@@ -152,6 +148,59 @@ for kind, model in (('harvester', sim.harvester_model), ('attacker', sim.attacke
     if checkpoint is not None:
         model.load_state_dict(checkpoint['model'])
     model_epoch[kind] = None if checkpoint is None else checkpoint['epoch']
+
+# What is compiled is run once here, so that the compiling is done before the game begins and no step waits for it.
+def has_compiler() -> bool:
+    found = any(shutil.which(name) for name in ('g++', 'c++', 'cl'))
+    if not found:
+        log("no C++ compiler was found, so nothing is compiled")
+    return found
+
+def prepare_physics():
+    log("compiling the physics, which can take a minute the first time")
+    try:
+        fast_advance = torch.compile(advance)
+        fast_advance(copy.deepcopy(sim)) # on a copy of the world, which is left as it was
+        sim.advance = fast_advance
+    except Exception as error: # the game is still played, with the physics as it always was
+        log(f"the physics could not be compiled, so it is not: {type(error).__name__}")
+
+# get_fast_think gives a compiled copy of a model's think. The thinking is first traced: run once on what one kind
+# of agent thinks from, with every operation written down, those of the gradient among them. What is compiled is
+# that list, which has no gradient left to take. The list holds the model's weights and the sizes of its inputs as
+# they are now, so it is made after the checkpoint is loaded. The weights are frozen first: nothing trains here,
+# and the compiler would otherwise try to differentiate the list again.
+def get_fast_think(model: Bot, insight: Insight) -> Callable[..., tuple[Tensor, Bundle, Bundle, Tensor]]:
+    model.requires_grad_(False)
+    def think(archive: Archive, memories1: Bag, memories2: Bag): # a plain function, which the tracing needs
+        return model.think(archive, memories1, memories2)
+    compiled = torch.compile(make_fx(think)(*insight))
+    def fast_think(archive: Archive, memories1: Bag, memories2: Bag): # a plain function again: what is compiled is
+        return compiled(archive, memories1, memories2) # a module, which a model would take in as a part of itself
+    return fast_think
+
+def prepare_thinking():
+    log("compiling the thinking, which can take a minute the first time")
+    try:
+        models = (sim.harvester_model, sim.attacker_model)
+        fast_thinks = [get_fast_think(model, insight) for model, insight in zip(models, gather(sim))]
+        for fast_think, insight in zip(fast_thinks, gather(sim)): # run where the bots will think: what is compiled
+            if sim.worker: # is kept for the thread it was compiled in, and would be compiled again in another
+                sim.worker.submit(fast_think, *insight).result()
+            else:
+                fast_think(*insight)
+        for model, fast_think in zip(models, fast_thinks):
+            model.think = fast_think
+    except Exception as error: # the bots still think, as they always did
+        log(f"the thinking could not be compiled, so it is not: {type(error).__name__}")
+
+compiler = (compile_physics or compile_thinking) and has_compiler()
+if compiler and compile_physics:
+    prepare_physics()
+if think_apart:
+    sim.worker = ThreadPoolExecutor(max_workers=1) # the bots think here while the physics goes on
+if compiler and compile_thinking:
+    prepare_thinking()
 
 def main():
     agent_count = len(sim.agents)

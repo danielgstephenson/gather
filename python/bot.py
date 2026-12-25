@@ -17,6 +17,7 @@ def read(tokens: Tensor, scalar_count: int, flagged: bool = True) -> tuple[Bundl
     hidden = tokens[..., -1] < 0.5 if flagged else torch.zeros(tokens.shape[:-1], dtype=torch.bool)
     return split(body, scalar_count), hidden
 
+Tokens = tuple[Bundle, Bundle] # the two tokens an agent remembers from one thought
 own_velocity = slice(observer_scalar_count, observer_scalar_count + 2) # where an observer token holds its velocity
 assert not action_tensor[0].any() # the first action is to stop, and every other is a thrust
 
@@ -87,7 +88,7 @@ class Bot(nn.Module):
         observer_hidden = torch.zeros(batch, 1, dtype=torch.bool) # the observer token is never hidden
         hidden = [observer_hidden, boundary_hidden, star_hidden, rock_hidden, harvester_hidden, attacker_hidden]
         pooled = self.pool1(concat(tokens, dim=1), torch.cat(hidden, dim=1)) # over (batch, token_count, ...)
-        return pack(self.compare1(pooled)) # (batch, scalar_count), (batch, vector_count)
+        return pack(self.compare1(pooled)) # (batch, scalar_count), (batch, 2 * vector_count)
     def recall(self, archive: Archive, summary1: Bundle, memories1: Bag, memories2: Bag) -> tuple[Bundle, Bundle]:
         position = archive.position.flatten(end_dim=-2) # (batch, 2)
         time = archive.time.flatten(end_dim=-2) # (batch, 1)
@@ -99,21 +100,26 @@ class Bot(nn.Module):
     def summarize(self, archive: Archive, memories1: Bag, memories2: Bag) -> Bundle: # the sum of the three levels
         summary1 = self.encode1(archive)
         summary2, summary3 = self.recall(archive, summary1, memories1, memories2)
-        return add(add(summary1, summary2), summary3) # (batch, scalar_count), (batch, vector_count)
+        return add(add(summary1, summary2), summary3) # (batch, scalar_count), (batch, 2 * vector_count)
     def value(self, archive: Archive, memories1: Bag, memories2: Bag) -> Tensor: # the archive's leading shape back
         lead = archive.observer.shape[:-1] # (worlds, agents) when acting, (samples,) when training
         return self.judge(self.summarize(archive, memories1, memories2)).reshape(lead)
+    # appraise gives the agents' values, added up, as a function of their observer tokens, and the two tokens made
+    # on the way. It is what think differentiates. An agent's value depends on no observer token but its own, so the
+    # gradient of the sum holds each agent's own gradient.
+    def appraise(self, observer: Tensor, archive: Archive, memories1: Bag, memories2: Bag) -> tuple[Tensor, Tokens]:
+        token1 = self.encode1(archive._replace(observer=observer)) # (worlds * agents, ...), the present
+        summary2, summary3 = self.recall(archive, token1, memories1, memories2)
+        token2 = add(token1, summary2) # the present with what level 2 recalled
+        return self.judge(add(token2, summary3)).sum(), (token1, token2)
     # think gives each agent's choice, the two tokens to remember, and the gradient the choice was made from.
     # The gradient is of the agent's value with respect to its own velocity: the way it would most like to be moving.
     # The agent takes the thrust that agrees with it most, and stops only when the gradient is zero.
     def think(self, archive: Archive, memories1: Bag, memories2: Bag) -> tuple[Tensor, Bundle, Bundle, Tensor]:
         observer = archive.observer.detach().clone().requires_grad_() # (worlds, agents, 7), to differentiate by
         with torch.enable_grad():
-            token1 = self.encode1(archive._replace(observer=observer)) # (worlds * agents, ...), the present
-            summary2, summary3 = self.recall(archive, token1, memories1, memories2)
-            token2 = add(token1, summary2) # the present with what level 2 recalled
-            value = self.judge(add(token2, summary3)) # (worlds * agents,)
-            slope, = torch.autograd.grad(value.sum(), observer) # (worlds, agents, 7), each value by its own observer
+            total, (token1, token2) = self.appraise(observer, archive, memories1, memories2)
+            slope, = torch.autograd.grad(total, observer) # (worlds, agents, 7), each value by its own observer
         gradient = slope[..., own_velocity] # (worlds, agents, 2)
         agreement = gradient @ action_tensor.T # (worlds, agents, actions), a dot product with each thrust, 0 for stop
         best = agreement == agreement.max(dim=-1, keepdim=True).values # every action, when the gradient is zero
