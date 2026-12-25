@@ -1,4 +1,4 @@
-# gather
+# AbstractBlade
 
 A multiplayer browser game whose other players are learned bots with memory.
 
@@ -84,8 +84,8 @@ The browser draws the world a short time in the past and blends between the stat
 
 ## Author
 
-Daniel Stephenson. Questions and feedback are welcome as 
-[issues on GitHub](https://github.com/danielgstephenson/gather/issues).
+Daniel Stephenson. Questions and feedback are welcome as
+[issues on GitHub](https://github.com/danielgstephenson/abstractblade/issues).
 
 ## Licence
 
