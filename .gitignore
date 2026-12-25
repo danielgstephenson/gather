@@ -8,3 +8,6 @@ __pycache__/
 *.log
 
 local.py
+
+!python/checkpoints/harvester.pt
+!python/checkpoints/attacker.pt
