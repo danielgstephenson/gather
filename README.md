@@ -1,4 +1,4 @@
-# AbstractBlade
+# Abstract Blade
 
 A multiplayer browser game whose other players are learned bots with memory.
 
